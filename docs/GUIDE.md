@@ -52,7 +52,9 @@ Query + CSV → [分类] → Schema → DataPlan → Verifier → ModelSpec → 
 |--------|------|
 | 可运行 CLI | `sdc/run.py` |
 | 四组消融实验 | `sdc/config.yaml` → `experiments` |
-| 101 题 benchmark | `Test_Dataset/Large-scale-or/` |
+| 混合 benchmark（301 题） | `Test_Dataset/combined-benchmark.csv` |
+| Large-Scale-OR（101） | `Test_Dataset/Large-scale-or/` |
+| IndustryOR / OR-Space Build | `Test_Dataset/IndustryOR/`、`Test_Dataset/OR-Space/` |
 | 切分与报告 | `sdc/splits.json`、`reports/` |
 
 ---
@@ -65,7 +67,7 @@ Query + CSV → [分类] → Schema → DataPlan → Verifier → ModelSpec → 
 | **Data Plan** | LLM 输出的 JSON：表角色、列绑定 `bindings`、`row_filter` |
 | **Model Spec** | LLM 输出的 JSON：目标方向、变量域、约束结构（无系数） |
 | **Template CodeGen** | Jinja2 按题型渲染 `read_csv` + `quicksum` 的 Gurobi 脚本 |
-| **Oracle Type** | sdc_oracle：直接用 benchmark 已标注的 `Problem Type` 路由，不跑分类 |
+| **Oracle Type** | sdc_oracle：直接用主表 `Problem Type` 列路由，不跑 LLM 分类；LSOR 为原始标注，外部集为 `rules_v1` 推断 |
 | **plan_invalid** | Verifier 两轮仍失败；**不回退 CSVQA**，计入失败率 |
 
 ---
@@ -89,9 +91,12 @@ Query + CSV → [分类] → Schema → DataPlan → Verifier → ModelSpec → 
 ```
 sdc/
   run.py         # CLI：split / run / evolve / score / report
-  pipeline.py    # Schema、BM25、Planner、Verifier、Modeler
+  pipeline.py    # Schema、Planner、Verifier、Modeler、Agentic 编排
+  retrieval.py   # BM25 + Embedding + RRF + Rerank
   templates.py   # JSON Schema + Jinja2 题型模板
-  evolve.py      # Val-only GEPA + TPE
+  evolve.py      # Val-only GEPA + GP-EI
+  bo.py          # RBF-GP + Expected Improvement
+  scoring.py     # Gurobi ObjVal match for evolve fitness
   config.yaml    # 唯一用户配置
 vendor/
   leanopt_exp.py # 日志与计账（见 NOTICE）
@@ -109,12 +114,17 @@ Query + Dataset_address
     ▼
 Schema Extractor (纯 Python)
     │
-    ▼
-Data Planner (LLM + BM25 结构范例)
+    ├─ legacy_bm25 ─────────────────────────────┐
+    │     Query → BM25 → 单次 Planner            │
+    │                                           │
+    └─ agentic_* ───────────────────────────────┤
+          Draft（无检索）                         │
+            → retrieval_query（结构文本）         │
+            → BM25[+Emb→RRF][+Rerank]            │
+            → Refine（带范例，Verifier 重试）     │
+                                                ▼
+Verifier / never_abort fallback
     │
-    ▼
-Verifier ──fail──→ Planner 重试 (≤2)
-    │ pass
     ▼
 Modeler (LLM)
     │
@@ -131,17 +141,22 @@ Gurobi 求解 → |ObjVal − GT| / |GT| < 1e−4
 
 ### 4.1 主表结构
 
-文件：`Test_Dataset/Large-scale-or/Large-scale-or-101.csv`（101 行）
+默认入口：`Test_Dataset/combined-benchmark.csv`（301 行 = IndustryOR 100 + OR-Space Build 100 + Large-Scale-OR 101）。
+子表仍保留：`Large-scale-or-101.csv`、`IndustryOR-100.csv`、`OR-Space-Build-100.csv`。
 
 | 列 | 含义 |
 |----|------|
-| `Problem Type` | 题型真值（已标注，无需人工补 type） |
+| `Problem Type` | 题型（LSOR 已标注；外部集由转换器 `rules_v1` 推断） |
 | `Query` | 自然语言题面 |
-| `Dataset_address` | 1~N 个 CSV 路径，换行分隔 |
+| `Dataset_address` | 1~N 个 CSV 路径，换行分隔（prose_only 可为空） |
 | `Label-objective` | GT 最优目标值 |
-| `Label-model` | GT 数学模型 |
+| `Label-model` | GT 数学模型（外部集可能为空） |
+| `source` | `industry_or` / `or_space_build` / `large_scale_or` |
+| `instance_uid` | 跨源稳定 ID |
 
-### 4.2 题型分布（101 题）
+外部数据转换：`python sdc/run.py convert-external-or`（缓存 `.cache/sdc-or/`；OR-Space 仅 Build）。
+
+### 4.2 题型分布（Large-Scale-OR 101 题）
 
 | Type | 约题数 | 说明 |
 |------|--------|------|
@@ -152,24 +167,30 @@ Gurobi 求解 → |ObjVal − GT| / |GT| < 1e−4
 | AP | 5 | 分配/成本矩阵 |
 | Others | 8 | 排班、背包、TSP 等非标 |
 
-> **注意**：101 条逻辑 instance / ~83 套物理 CSV——同一数据目录可对应多条不同 Query；`instance_id` 必须用 DataFrame **原始 index**。
+> **注意**：LSOR 101 条逻辑 instance / ~83 套物理 CSV——同一数据目录可对应多条不同 Query；`instance_id` 必须用 DataFrame **原始 index**。
 
 ### 4.3 Train / Val / Test 切分
 
+默认模式：`split.mode = external_plus_lsor`（`sdc/config.yaml`）。
+
 ```
 seed = 20250101
-分层依据 = Problem Type
+IndustryOR (100)      → 全部 Train
+OR-Space Build (100)  → 全部 Train
+Large-Scale-OR (101)  → 组内分层 20% / 30% / 50%（train/val/test）
 分组键 = Dataset_address 首文件父目录（同目录不跨集合）
-比例 = 60% / 20% / 20%
 ```
+
+典型规模：`train≈219  val≈31  test≈51`（LSOR 组舍入后约 19/31/51）。
 
 | 集合 | 用途 |
 |------|------|
-| Train | BM25 语料（结构范例，无数值数组） |
-| Val | GEPA prompt 进化、TPE 搜参 |
-| Test | 四组实验最终评估（**禁止**参与进化选择） |
+| Train | BM25 语料 + 外部集结构范例（无数值数组） |
+| Val | GEPA prompt 进化、GP-EI 搜参（仅 LSOR） |
+| Test | 四组实验最终评估（**禁止**参与进化选择；仅 LSOR） |
 
-生成：`py sdc/run.py split` → `sdc/splits.json`
+生成：`python sdc/run.py convert-external-or` → `python sdc/run.py split` → `sdc/splits.json`
+回退旧行为：`split.mode: legacy_lsor_only`（仅 LSOR 60/20/20）。
 
 ---
 
@@ -274,24 +295,57 @@ Modeler 只写结构；Template 按题型（NRM/TP/RA/AP/FLP/Others）渲染 Gur
 
 ## 8. RAG 与自进化
 
-### 8.1 BM25 RAG（默认，无 embedding key）
+### 8.1 模式总览
 
-- **语料**：Train 集的 Query + Type + Label-model 摘要 → 结构范例
-- **检索**：按 Type 过滤 + BM25 top-k（默认 k=2）
-- **防泄漏**：exclude 当前 instance_id；Test 不进 Train 语料
+`sdc/config.yaml` → `rag.mode`：
 
-Okapi BM25 评分；TPE 在 Val 上搜索 k、k1、b、planner_retries。
+| mode | 流程 | 说明 |
+|------|------|------|
+| `legacy_bm25`（默认） | Query → BM25 → 单次 Planner | 与历史实验完全兼容 |
+| `agentic_bm25` | Draft → BM25(draft-query) → Refine | Generate-then-Retrieve，仍只用 BM25 |
+| `agentic_hybrid` | Draft → BM25+Embedding → RRF → Refine | 本地 sentence-transformers + FAISS |
+| `agentic_hybrid_rerank` | 上式 + Cross-Encoder 精排 | 默认模型 `ms-marco-MiniLM-L-6-v2` |
 
-**离线指标**（`reports/rag_metrics.csv`）：Recall@k、MRR、type_purity
+**Agentic 检索 query** 由 Draft 拼出（结构文本，不含 CSV 全表数值）：
 
-### 8.2 GEPA 风格 Prompt 进化（仅 Val）
+```
+Problem type / Query(前 N 字) / Bindings / Tables / Constraints / Sense
+```
 
-- **individual**：`{classifier, data_planner, modeler}` prompts + RAG 超参
-- 最多 12 child；coverage-Pareto 选父代；round-robin 变异单模块
-- top 候选完整 Val 复测；TPE ≤ 30 trials
+实现：`sdc/retrieval.py`（HybridRetriever）+ `sdc/pipeline.py`（`plan_draft` / `build_retrieval_query` / `plan_refine`）。
+
+### 8.2 缓存与降级
+
+- Embedding 向量缓存目录：`.cache/sdc-or/`（gitignore）
+- Embedding 加载/推理失败 → 仅 BM25，并记入 `retrieval_degradations`
+- Rerank 失败 → 保留 RRF 顺序
+- 与 `never_abort_stages` 对齐：Draft 失败用启发式 plan 继续检索与 Refine
+
+### 8.3 语料与防泄漏
+
+- **语料**：仅 Train（Query + Type + Label-model 摘要 → 结构范例）
+- **检索**：可选按 Type 过滤 + top-k（默认 k=2）；`recall_k` / `rrf_k` 控制混合召回
+- **防泄漏**：exclude 当前 `instance_id`；Test/Val 不进语料
+
+### 8.4 离线指标
+
+`reports/rag_metrics.csv`：
+
+- legacy：Query 直检的 Recall@k / MRR / type_purity
+- 当前 mode：可用 draft-query 再算一轮，便于对照
+
+实例日志 `extra` 另含：`draft_plan`、`retrieval_query`、`hits_bm25/emb/fused/reranked`、`refine_used_examples`、阶段耗时。
+
+### 8.5 GEPA 风格 Prompt 进化（仅 Val）
+
+- **individual**：`{classifier, data_planner, data_planner_draft, data_planner_refine, modeler}` + RAG 超参
+- **GP-EI（RBF 核）** 可搜：`top_k, recall_k, rrf_k, mode, draft.query_char_limit, rerank.enabled, bm25_k1/b, planner_retries`（后两项在 BO 内部编码为 `query_char_limit`、`rerank_enabled`）
+- 最多 12 child；coverage-Pareto 选父代；top 候选完整 Val 复测；BO ≤ 30 trials（`max_bo_trials`）
+- fitness 中的 `obj_acc`：**真实调用 Gurobi**，与 `score_runs` 相同相对误差判据（`--dry-run` 时关闭）
 - 产出：`evolution/best_prompts.json` → sdc_evolved 加载
+- metadata 额外记录 `draft_ok_rate` / `draft_to_refine_change_rate` / `objective_accuracy`
 
-**Fitness（sdc_full / sdc_evolved）：**
+**Fitness（`evolve` 选择 `sdc_evolved` 候选时）：**
 
 ```
 0.70·obj_acc + 0.15·cls_acc + 0.10·plan_valid + 0.05·(1−norm_cost)
@@ -315,7 +369,7 @@ Okapi BM25 评分；TPE 在 Val 上搜索 k、k1、b、planner_retries。
 
 ### 9.3 报告
 
-`py sdc/run.py report` → `reports/`
+`python sdc/run.py report` → `reports/`
 
 | 文件 | 内容 |
 |------|------|
@@ -344,10 +398,10 @@ Okapi BM25 评分；TPE 在 Val 上搜索 k、k1、b、planner_retries。
 | 取数 | CSVQA top-k 行 | schema + data_plan + pandas |
 | 数值进 prompt | 是 | **否** |
 | 代码 | LLM 抄系数 | 模板 + read_csv |
-| RAG | 含 user_csv 行 | 仅结构范例 (BM25) |
-| fallback | CSVQA | **无**（plan_invalid） |
+| RAG | 含 user_csv 行 | 结构范例；支持 legacy BM25 / Agentic Hybrid |
+| fallback | CSVQA | never_abort 启发式 plan / stub |
 
-/vendor/ 中的 `leanopt_exp.py`、`score_runs.py` 仅为 **日志格式与评分兼容**，见 [NOTICE](../NOTICE)。
+/vendor/ 中的 `leanopt_exp.py`、`score_runs.py` 仅为 **日志格式与评分兼容**，见 [NOTICE.md](../NOTICE.md)。
 
 ---
 
@@ -356,12 +410,12 @@ Okapi BM25 评分；TPE 在 Val 上搜索 k、k1、b、planner_retries。
 | 术语 | 解释 |
 |------|------|
 | SDC | Schema-Driven Codegen |
-| Oracle Type | sdc_oracle 用 GT 题型代替 LLM 分类 |
+| Oracle Type | sdc_oracle 用主表 `Problem Type` 列代替 LLM 分类 |
 | UFLP | benchmark 标签；实现上归一化为 FLP 模板族 |
 | plan_invalid | Data Plan 未通过 Verifier，计失败 |
 
 **Q：还需要人工标注 Type 吗？**  
-A：不需要。101 题 `Problem Type` 已全标注；sdc_oracle 直接用作 oracle。
+A：默认混合 benchmark 不需要额外标注。LSOR 的 101 题保留原始 `Problem Type`；IndustryOR 与 OR-Space Build 在转换时由确定性 `rules_v1` 推断。sdc_oracle 直接读取这列路由，因此它不是外部集上的人工金标实验。
 
 **Q：原 lean-llm-opt-main 会被改吗？**  
 A：不会。本仓库为独立剥离版；上游保持只读对照。
@@ -375,6 +429,8 @@ A：继续在本文件（`docs/GUIDE.md`）追加章节；README 与 QUICKSTART 
 
 | 日期 | 更新 |
 |------|------|
+| 2026-08-04 | 进化接入真实 Gurobi；RAG 超参改为 RBF-GP + EI |
+| 2026-08-04 | IndustryOR + OR-Space Build 转换；combined-benchmark；external_plus_lsor 切分 |
 | 2026-08-03 | 自 lean-llm-opt-main 剥离为独立仓库 sdc-or |
 | 2026-08-03 | 原「项目理解.md」重组为本 GUIDE（学术文档结构） |
 | 2026-08-03 | UFLP→FLP 路由、三表 UFLP 模板、RA 双表 heuristic |
@@ -384,12 +440,13 @@ A：继续在本文件（`docs/GUIDE.md`）追加章节；README 与 QUICKSTART 
 ## 附录：复现命令速查
 
 ```bash
-py sdc/run.py preflight
-py sdc/run.py split
-py -m pytest sdc/tests/test_offline.py -v
-py sdc/run.py dry-run
+python sdc/run.py convert-external-or   # 首次或更新外部集
+python sdc/run.py preflight
+python sdc/run.py split
+python -m pytest sdc/tests/test_offline.py -v
+python sdc/run.py dry-run
 # 正式实验需 DEEPSEEK_API_KEY + Gurobi
-py sdc/run.py run --experiment bare_codegen --split test
+python sdc/run.py run --experiment bare_codegen --split test
 # ... sdc_oracle, sdc_full, evolve, sdc_evolved
-py sdc/run.py score && py sdc/run.py report
+python sdc/run.py score && python sdc/run.py report
 ```

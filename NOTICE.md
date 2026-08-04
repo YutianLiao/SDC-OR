@@ -3,7 +3,7 @@ SDC-OR — Third-Party and Vendor Notices
 
 This repository includes material from external projects for reproducibility.
 Unless stated otherwise, the **SDC-OR application code** (under `sdc/`) is
-licensed under the MIT License (see LICENSE).
+licensed under the MIT License (see `LICENSE.txt`).
 
 Vendor Code (Reproduction Use Only)
 -----------------------------------
@@ -32,6 +32,24 @@ The directory `Test_Dataset/Large-scale-or/` contains the **Large-Scale-OR**
 101-instance benchmark distributed with LEAN-LLM-OPT, including CSV files and
 ground-truth labels. Use it for academic reproduction and citation; do not
 assume unrestricted commercial redistribution without checking upstream terms.
+
+External training benchmarks
+----------------------------
+
+`Test_Dataset/IndustryOR/` is derived by `sdc/convert_external_or.py` from
+[CardinalOperations/IndustryOR](https://huggingface.co/datasets/CardinalOperations/IndustryOR).
+The source dataset is licensed **CC BY-NC 4.0**. Attribution is required, and
+the dataset and its derivatives must not be used commercially.
+
+`Test_Dataset/OR-Space/` is derived by the same converter from the **Build**
+subset of [Chenyu-Zhou/OR-Space](https://huggingface.co/datasets/Chenyu-Zhou/OR-Space).
+OR-Space is released for **non-commercial research** under its upstream
+`supporting_files/LICENSE`. Only the Build view is used here; Revise and
+Explain are not included in the SDC-OR benchmark.
+
+These restrictions apply to the bundled/converted benchmark data even though
+the application code in `sdc/` is MIT-licensed. A commercial release that
+ships or uses these datasets requires separate permission or their removal.
 
 Recommended citation for the baseline framework:
 

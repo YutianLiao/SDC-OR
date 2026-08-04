@@ -11,36 +11,71 @@ common:
   budget_usd_per_run: 50.0
   out_dir: runs
   log_prompts: false
+  # Continue with schema-aware plan/codegen fallbacks instead of dropping instances.
+  never_abort_stages: true
 
 paths:
   repo_root: .
-  benchmark_csv: Test_Dataset/Large-scale-or/Large-scale-or-101.csv
+  benchmark_csv: Test_Dataset/combined-benchmark.csv
+  industryor_csv: Test_Dataset/IndustryOR/IndustryOR-100.csv
+  orspace_build_csv: Test_Dataset/OR-Space/OR-Space-Build-100.csv
+  large_scale_csv: Test_Dataset/Large-scale-or/Large-scale-or-101.csv
   splits_file: sdc/splits.json
   evolution_dir: evolution
   reports_dir: reports
 
 split:
+  # external_plus_lsor | legacy_lsor_only
+  mode: external_plus_lsor
   train_ratio: 0.6
   val_ratio: 0.2
   test_ratio: 0.2
   seed: 20250101
   stratify_column: Problem Type
+  # Large-Scale-OR internal ratios when mode=external_plus_lsor
+  lsor_train_ratio: 0.2
+  lsor_val_ratio: 0.3
+  lsor_test_ratio: 0.5
+  industryor_all_in_train: true
+  orspace_build_all_in_train: true
 
 rag:
+  # legacy_bm25 | agentic_bm25 | agentic_hybrid | agentic_hybrid_rerank
+  mode: legacy_bm25
   backend: bm25
   top_k: 2
+  recall_k: 20
+  rrf_k: 60
   bm25_k1: 1.2
   bm25_b: 0.75
+  planner_retries: 2
   filter_by_type: true
+  draft:
+    enabled: true
+    use_rag: false
+    query_char_limit: 300
+  embedding:
+    model: sentence-transformers/all-MiniLM-L6-v2
+    cache_dir: .cache/sdc-or
+  rerank:
+    enabled: true
+    model: cross-encoder/ms-marco-MiniLM-L-6-v2
+    top_n: 2
 
 evolution:
   max_children: 12
   val_minibatch_size: 8
-  max_optuna_trials: 30
-  budget_usd: 15.0
+  # GP-RBF + EI trials after GEPA children
+  max_bo_trials: 30
+  # Per-instance Gurobi wall clock during evolution fitness (shorter than full runs)
+  solver_time_limit_s: 120.0
+  # false only for offline dry-run; production evolve uses real ObjVal matching
+  score_with_gurobi: true
   modules:
     - classifier
     - data_planner
+    - data_planner_draft
+    - data_planner_refine
     - modeler
   fitness_weights:
     objective_accuracy: 0.70
@@ -56,7 +91,7 @@ experiments:
     use_evolved: false
     oracle_type: false
   sdc_oracle:
-    description: "Gold Type 路由 + SDC + BM25 RAG（隔离分类噪声）"
+    description: "表内 Problem Type 路由 + SDC + RAG（隔离 LLM 分类噪声）"
     use_classification: false
     use_rag: true
     use_evolved: false
@@ -117,6 +152,21 @@ prompts:
     You are a data planner for schema-driven optimization code generation.
     Given query, CSV schema (columns/dtypes only, no full numeric table), problem type, and optional structure examples,
     output STRICT JSON matching the data_plan schema. Bind semantic roles to file_index + column names.
+    Use row_filter when the query mentions a product/category subset. Never invent numeric arrays.
+
+  data_planner_draft: |
+    You produce a DRAFT data_plan for retrieval (Generate-then-Retrieve).
+    Given query, CSV schema, and problem type — WITHOUT retrieved examples —
+    output STRICT JSON data_plan (problem_type, tables, bindings, optional row_filter).
+    You may also include model_sketch: {sense, variables, constraints_brief}.
+    Prefer real column names from the schema. The draft may be imperfect; it is only used to retrieve similar structures.
+    Never invent numeric arrays or paste CSV values.
+
+  data_planner_refine: |
+    You refine a data_plan for schema-driven optimization code generation.
+    Inputs: original query, CSV schema, a DRAFT plan, and retrieved structure examples.
+    Query + Schema are authoritative; the draft is auxiliary and may be wrong.
+    Output STRICT JSON matching the data_plan schema that will pass a column-existence verifier.
     Use row_filter when the query mentions a product/category subset. Never invent numeric arrays.
 
   modeler: |

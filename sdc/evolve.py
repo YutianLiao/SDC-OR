@@ -1,4 +1,4 @@
-"""Val-only GEPA-style prompt evolution and TPE hyperparameter search."""
+"""Val-only GEPA-style prompt evolution and GP-EI hyperparameter search."""
 
 from __future__ import annotations
 
@@ -6,23 +6,18 @@ import copy
 import hashlib
 import json
 import random
-import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .bo import gp_ei_suggest
 from .pipeline import (
-    BM25Index,
     LLMRunner,
-    build_corpus_from_rows,
-    compute_rag_metrics,
-    extract_schema,
     normalize_problem_type,
-    plan_example_from_row,
     run_sdc_pipeline,
-    run_bare,
-    verify_data_plan,
 )
+from .retrieval import build_hybrid_retriever
+from .scoring import score_generated_code
 
 
 @dataclass
@@ -51,6 +46,14 @@ def mutate_prompt(text: str, module: str, rng: random.Random) -> str:
         "data_planner": [
             "\nAlways include row_filter when the query mentions a product subset or category.",
             "\nDouble-check column names against schema before answering.",
+        ],
+        "data_planner_draft": [
+            "\nKeep the draft compact; focus on bindings and constraint roles for retrieval.",
+            "\nInclude model_sketch.constraints_brief as short role keywords.",
+        ],
+        "data_planner_refine": [
+            "\nPrefer Query+Schema over the draft when they conflict.",
+            "\nEnsure every binding column exists in the provided schema.",
         ],
         "modeler": [
             "\nKeep constraints minimal but complete for the problem type.",
@@ -89,6 +92,18 @@ def coverage_pareto_select(
     return rng.choice(frontier or population)
 
 
+def _merge_rag_params(base_rag: dict, overrides: dict) -> dict:
+    merged = copy.deepcopy(base_rag)
+    for k, v in overrides.items():
+        if k == "draft" and isinstance(v, dict):
+            merged.setdefault("draft", {}).update(v)
+        elif k == "rerank" and isinstance(v, dict):
+            merged.setdefault("rerank", {}).update(v)
+        else:
+            merged[k] = v
+    return merged
+
+
 def evaluate_individual(
     ind: PromptIndividual,
     val_rows: List[dict],
@@ -97,34 +112,27 @@ def evaluate_individual(
     weights: dict,
     include_classification: bool = True,
     minibatch: Optional[List[int]] = None,
+    base_rag: Optional[dict] = None,
+    *,
+    solver_tol: float = 1.0e-4,
+    solver_time_limit: float = 120.0,
+    score_with_gurobi: bool = True,
 ) -> PromptIndividual:
-    """Score candidate on Val (or minibatch)."""
-    idx = BM25Index(
-        k1=float(ind.rag_params.get("bm25_k1", 1.2)),
-        b=float(ind.rag_params.get("bm25_b", 0.75)),
-    )
-    for row in train_corpus_rows:
-        text = " ".join([
-            str(row.get("Query", "")),
-            str(row.get("Problem Type", "")),
-            str(row.get("Dataset_address", ""))[:200],
-        ])
-        idx.add(text, {
-            "instance_id": row.get("instance_id"),
-            "problem_type": row.get("Problem Type"),
-            "query": row.get("Query"),
-            "data_plan_example": plan_example_from_row(row),
-        })
-    idx.build()
+    """Score candidate on Val (or minibatch), including real Gurobi ObjVal match."""
+    rag_cfg = _merge_rag_params(base_rag or {}, ind.rag_params)
+    retriever = build_hybrid_retriever(train_corpus_rows, rag_cfg)
 
     rows = val_rows
     if minibatch is not None:
         rows = [val_rows[i] for i in minibatch if i < len(val_rows)]
 
-    obj_hits = cls_hits = plan_ok = 0
+    obj_hits = cls_hits = plan_ok = 0.0
+    n_obj = 0
+    draft_ok_n = refine_improved = 0
     total_cost = 0.0
     per_inst: List[float] = []
     n = len(rows) or 1
+    solve_errors = 0
 
     for row in rows:
         res = run_sdc_pipeline(
@@ -133,32 +141,55 @@ def evaluate_individual(
             oracle_type=False,
             use_classification=include_classification,
             use_rag=True,
-            rag_index=idx,
-            rag_k=int(ind.rag_params.get("top_k", 2)),
-            max_planner_retries=int(ind.rag_params.get("planner_retries", 2)),
+            rag_index=retriever.bm25,
+            retriever=retriever,
+            rag_k=int(rag_cfg.get("top_k", 2)),
+            max_planner_retries=int(rag_cfg.get("planner_retries", 2)),
             prompts=ind.prompts,
+            rag_mode=str(rag_cfg.get("mode", "legacy_bm25")),
+            query_char_limit=int((rag_cfg.get("draft") or {}).get("query_char_limit", 300)),
         )
         inst_cost = sum(c.cost_usd or 0 for c in res.calls)
         total_cost += inst_cost
 
-        obj_score = 0.0  # filled after scoring in full pipeline; proxy here
         cls_score = 1.0 if (
             normalize_problem_type(res.predicted_type or "")
             == normalize_problem_type(row.get("Problem Type", ""))
         ) else 0.0
         plan_score = 1.0 if res.verifier_ok and not res.plan_invalid else 0.0
-        if res.status == "ok":
-            obj_score = 0.5  # placeholder until Gurobi score
-        per_inst.append(0.7 * obj_score + 0.15 * cls_score + 0.10 * plan_score)
 
+        obj_score = 0.0
+        if score_with_gurobi and res.code:
+            scored = score_generated_code(
+                res.code,
+                row.get("Label-objective"),
+                str(row.get("Dataset_address") or ""),
+                tol=solver_tol,
+                time_limit=solver_time_limit,
+            )
+            if scored.get("gold") is not None:
+                n_obj += 1
+                obj_score = float(scored.get("correct") or 0)
+            if scored.get("error"):
+                solve_errors += 1
+        elif res.status == "ok":
+            # Offline / no-solver path: do not pretend objective accuracy.
+            obj_score = 0.0
+
+        per_inst.append(0.7 * obj_score + 0.15 * cls_score + 0.10 * plan_score)
         obj_hits += obj_score
         cls_hits += cls_score
         plan_ok += plan_score
+        if res.extra.get("draft_ok"):
+            draft_ok_n += 1
+        if res.extra.get("draft_to_final_changed") and res.verifier_ok:
+            refine_improved += 1
 
     max_cost = max(total_cost, 1e-6)
     cost_term = 1.0 - min(total_cost / (0.5 * max_cost + total_cost), 1.0)
+    obj_acc = (obj_hits / n_obj) if n_obj else 0.0
     fitness = (
-        weights.get("objective_accuracy", 0.70) * (obj_hits / n)
+        weights.get("objective_accuracy", 0.70) * obj_acc
         + weights.get("classification_accuracy", 0.15) * (cls_hits / n)
         + weights.get("plan_valid_rate", 0.10) * (plan_ok / n)
         + weights.get("cost_saving", 0.05) * cost_term
@@ -166,32 +197,31 @@ def evaluate_individual(
     ind.fitness = fitness
     ind.per_instance_scores = per_inst
     ind.cost_usd = total_cost
+    ind.metadata = {
+        "draft_ok_rate": draft_ok_n / n,
+        "draft_to_refine_change_rate": refine_improved / n,
+        "rag_mode": rag_cfg.get("mode"),
+        "objective_accuracy": obj_acc,
+        "n_scored_objectives": n_obj,
+        "gurobi_solve_errors": solve_errors,
+        "score_with_gurobi": score_with_gurobi,
+    }
     return ind
 
 
-def tpe_sample(
+def bayesian_sample(
     trials: List[dict],
     rng: random.Random,
-    n_candidates: int = 8,
+    n_candidates: int = 64,
+    base_mode: str = "legacy_bm25",
 ) -> dict:
-    """Simple TPE-like sampler without optuna dependency."""
-    if len(trials) < 4:
-        return {
-            "top_k": rng.randint(1, 5),
-            "bm25_k1": round(rng.uniform(0.8, 2.0), 2),
-            "bm25_b": round(rng.uniform(0.0, 1.0), 2),
-            "planner_retries": rng.randint(1, 3),
-        }
-    ranked = sorted(trials, key=lambda t: t.get("fitness", 0), reverse=True)
-    top = ranked[: max(1, len(ranked) // 4)]
-    ref = rng.choice(top)
-    return {
-        "top_k": max(1, min(5, ref.get("top_k", 2) + rng.choice([-1, 0, 1]))),
-        "bm25_k1": round(max(0.8, min(2.0, ref.get("bm25_k1", 1.2) + rng.uniform(-0.2, 0.2))), 2),
-        "bm25_b": round(max(0.0, min(1.0, ref.get("bm25_b", 0.75) + rng.uniform(-0.1, 0.1))), 2),
-        "planner_retries": max(1, min(3, ref.get("planner_retries", 2) + rng.choice([-1, 0, 1]))),
-    }
-
+    """GP-RBF + Expected Improvement suggestion over RAG hyperparameters."""
+    return gp_ei_suggest(
+        trials,
+        rng,
+        n_candidates=n_candidates,
+        base_mode=base_mode,
+    )
 
 def run_evolution(
     cfg: dict,
@@ -201,37 +231,71 @@ def run_evolution(
     out_dir: Path,
     seed: int = 20250101,
 ) -> dict:
-    """GEPA-style evolution + TPE on Val only."""
+    """GEPA-style evolution + GP-EI Bayesian optimization on Val only."""
     rng = random.Random(seed)
     evo = cfg.get("evolution", {})
     weights = evo.get("fitness_weights", {})
     max_children = int(evo.get("max_children", 12))
-    max_trials = int(evo.get("max_optuna_trials", 30))
+    max_trials = int(evo.get("max_bo_trials", 30))
     minibatch_size = int(evo.get("val_minibatch_size", 8))
-    modules = evo.get("modules", ["classifier", "data_planner", "modeler"])
+    modules = evo.get(
+        "modules",
+        ["classifier", "data_planner", "data_planner_draft", "data_planner_refine", "modeler"],
+    )
+    common = cfg.get("common", {})
+    solver_tol = float(common.get("solver_tolerance", 1.0e-4))
+    solver_time_limit = float(
+        evo.get("solver_time_limit_s", min(120.0, float(common.get("solver_time_limit_s", 300.0))))
+    )
+    # A dry-run must never invoke Gurobi or claim objective accuracy, even if
+    # production config enables it.
+    score_with_gurobi = (
+        not bool(getattr(runner, "dry_run", False))
+        and bool(evo.get("score_with_gurobi", True))
+    )
 
     base_prompts = copy.deepcopy(cfg.get("prompts", {}))
-    base_rag = {
-        "top_k": cfg.get("rag", {}).get("top_k", 2),
-        "bm25_k1": cfg.get("rag", {}).get("bm25_k1", 1.2),
-        "bm25_b": cfg.get("rag", {}).get("bm25_b", 0.75),
-        "planner_retries": cfg.get("common", {}).get("max_retries", 2),
-    }
+    base_rag = copy.deepcopy(cfg.get("rag", {}))
+    base_rag.setdefault("top_k", 2)
+    base_rag.setdefault("bm25_k1", 1.2)
+    base_rag.setdefault("bm25_b", 0.75)
+    base_rag.setdefault("planner_retries", common.get("max_retries", 2))
+    base_rag.setdefault("recall_k", 20)
+    base_rag.setdefault("rrf_k", 60)
+    base_rag.setdefault("mode", "legacy_bm25")
+
+    eval_kwargs = dict(
+        base_rag=base_rag,
+        solver_tol=solver_tol,
+        solver_time_limit=solver_time_limit,
+        score_with_gurobi=score_with_gurobi,
+    )
 
     population: List[PromptIndividual] = []
     baseline = PromptIndividual(
         version="v0_baseline",
         prompts=base_prompts,
-        rag_params=base_rag,
+        rag_params={
+            "top_k": base_rag.get("top_k", 2),
+            "bm25_k1": base_rag.get("bm25_k1", 1.2),
+            "bm25_b": base_rag.get("bm25_b", 0.75),
+            "planner_retries": base_rag.get("planner_retries", 2),
+            "recall_k": base_rag.get("recall_k", 20),
+            "rrf_k": base_rag.get("rrf_k", 60),
+            "mode": base_rag.get("mode", "legacy_bm25"),
+            "draft": {"query_char_limit": (base_rag.get("draft") or {}).get("query_char_limit", 300)},
+            "rerank": {"enabled": (base_rag.get("rerank") or {}).get("enabled", True)},
+        },
     )
     baseline = evaluate_individual(
         baseline, val_rows, runner, train_rows, weights,
         minibatch=list(range(min(minibatch_size, len(val_rows)))),
+        **eval_kwargs,
     )
     population.append(baseline)
 
     children_log: List[dict] = []
-    tpe_trials: List[dict] = []
+    bo_trials: List[dict] = []
     module_rr = 0
     total_evo_cost = baseline.cost_usd
 
@@ -241,7 +305,9 @@ def run_evolution(
         module_rr += 1
         child_prompts = copy.deepcopy(parent.prompts)
         child_prompts[mod] = mutate_prompt(child_prompts.get(mod, ""), mod, rng)
-        rag_params = tpe_sample(tpe_trials, rng) if tpe_trials else copy.deepcopy(parent.rag_params)
+        # GEPA children mutate one prompt module at a time. RAG parameter
+        # search starts only after prompt selection, in the GP-EI phase below.
+        rag_params = copy.deepcopy(parent.rag_params)
 
         child = PromptIndividual(
             version=f"v{child_i + 1}_{mod}",
@@ -250,7 +316,7 @@ def run_evolution(
         )
         mb = list(range(min(minibatch_size, len(val_rows))))
         child = evaluate_individual(
-            child, val_rows, runner, train_rows, weights, minibatch=mb,
+            child, val_rows, runner, train_rows, weights, minibatch=mb, **eval_kwargs,
         )
         total_evo_cost += child.cost_usd
         population.append(child)
@@ -261,6 +327,7 @@ def run_evolution(
             "cost_usd": child.cost_usd,
             "prompt_hash": _hash_prompts(child.prompts),
             "rag_params": child.rag_params,
+            "metadata": child.metadata,
         })
 
     # Full Val re-eval for top candidates
@@ -268,37 +335,42 @@ def run_evolution(
     full_results = []
     for cand in ranked:
         full = evaluate_individual(
-            copy.deepcopy(cand), val_rows, runner, train_rows, weights,
+            copy.deepcopy(cand), val_rows, runner, train_rows, weights, **eval_kwargs,
         )
-        full_results.append(asdict(full) if hasattr(full, "__dict__") else {
+        full_results.append({
             "version": full.version,
             "fitness": full.fitness,
             "cost_usd": full.cost_usd,
             "rag_params": full.rag_params,
             "prompts": full.prompts,
+            "metadata": full.metadata,
         })
 
-    best = max(full_results, key=lambda x: x.get("fitness", 0))
     winner = ranked[0]
     for fr, cand in zip(full_results, ranked):
         if fr.get("fitness", 0) >= (winner.fitness or 0):
             winner = cand
+            winner.fitness = fr.get("fitness", winner.fitness)
+            winner.metadata = fr.get("metadata", winner.metadata)
 
-    # TPE trials on winner neighborhood
+    # GP-EI trials on winner neighborhood (fixed prompts, vary RAG params)
     for trial_i in range(max_trials):
-        params = tpe_sample(tpe_trials, rng)
+        params = bayesian_sample(
+            bo_trials, rng, base_mode=str(base_rag.get("mode", "legacy_bm25"))
+        )
         trial_ind = PromptIndividual(
-            version=f"tpe_{trial_i}",
+            version=f"bo_{trial_i}",
             prompts=copy.deepcopy(winner.prompts),
             rag_params=params,
         )
         trial_ind = evaluate_individual(
             trial_ind, val_rows, runner, train_rows, weights,
             minibatch=list(range(min(minibatch_size, len(val_rows)))),
+            **eval_kwargs,
         )
         total_evo_cost += trial_ind.cost_usd
         record = {"trial": trial_i, "fitness": trial_ind.fitness, **params}
-        tpe_trials.append(record)
+        bo_trials.append(record)
         if trial_ind.fitness and trial_ind.fitness > (winner.fitness or 0):
             winner = trial_ind
 
@@ -311,10 +383,13 @@ def run_evolution(
             "prompts": winner.prompts,
             "rag_params": winner.rag_params,
             "prompt_hash": _hash_prompts(winner.prompts),
+            "metadata": winner.metadata,
         },
         "children": children_log,
         "full_val_reruns": full_results,
-        "tpe_trials": tpe_trials,
+        "bo_trials": bo_trials,
+        "bo_method": "gp_rbf_ei",
+        "score_with_gurobi": score_with_gurobi,
         "total_evolution_cost_usd": total_evo_cost,
         "population_size": len(population),
     }

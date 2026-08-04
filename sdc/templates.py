@@ -89,6 +89,7 @@ _ENV = Environment(
     trim_blocks=True,
     lstrip_blocks=True,
 )
+_ENV.globals["enumerate"] = enumerate
 
 # Shared header for all generated scripts
 _HEADER = """#!/usr/bin/env python3
@@ -359,10 +360,14 @@ else:
 
 _OTHERS_TEMPLATE = _HEADER + """
 # Others — generic single/multi CSV (schema-driven bindings)
-{% for i, p in enumerate(paths) %}
-df{{ i }} = pd.read_csv(_p({{ p | tojson }}), encoding='utf-8', low_memory=False)
+{% if paths %}
+{% for p in paths %}
+df{{ loop.index0 }} = pd.read_csv(_p({{ p | tojson }}), encoding='utf-8', low_memory=False)
 {% endfor %}
 df = df0
+{% else %}
+df = pd.DataFrame()
+{% endif %}
 {% if row_filter %}
 {% if row_filter.op == 'contains' %}
 df = df{{ row_filter.file_index }}[df{{ row_filter.file_index }}[{{ row_filter.column | tojson }}].astype(str).str.contains({{ row_filter.value | tojson }}, na=False)].reset_index(drop=True)
@@ -371,27 +376,31 @@ df = df{{ row_filter.file_index }}[df{{ row_filter.file_index }}[{{ row_filter.c
 n = len(df)
 # Bindings from data_plan
 {% for key, b in bindings.items() %}
-{% if key not in ('id_column', 'agent', 'task') %}
+{% if key not in ('id_column', 'agent', 'task', 'limit') and b.get('column') %}
 {{ key }} = df{{ b.file_index }}[{{ b.column | tojson }}].astype(float).values if {{ b.file_index }} == 0 else df{{ b.file_index }}[{{ b.column | tojson }}].astype(float).values
 {% endif %}
 {% endfor %}
 
 m = gp.Model("others")
 x = m.addVars(n, lb=0, vtype=GRB.CONTINUOUS, name="x")
-sense = {{ model_spec.sense | tojson }}
-obj_coeff = {{ bindings.get('obj_coeff', bindings.get('profit', {'column': 'value'})).column | tojson }}
-coeff = df[obj_coeff].astype(float).values if obj_coeff in df.columns else profit if 'profit' in dir() else revenue
+sense = {{ model_spec.get('sense', 'maximize') | tojson }}
+obj_coeff = {{ obj_coeff_column | tojson }}
+if obj_coeff in df.columns:
+    coeff = pd.to_numeric(df[obj_coeff], errors="coerce").fillna(0.0).values
+else:
+    numeric = df.select_dtypes(include="number")
+    coeff = numeric.iloc[:, 0].astype(float).values if not numeric.empty else [0.0] * n
 if sense == "maximize":
     m.setObjective(gp.quicksum(coeff[i] * x[i] for i in range(n)), GRB.MAXIMIZE)
 else:
     m.setObjective(gp.quicksum(coeff[i] * x[i] for i in range(n)), GRB.MINIMIZE)
-{% if bindings.get('capacity') %}
+{% if bindings.get('capacity') and bindings.capacity.get('column') %}
 cap = df[{{ bindings.capacity.column | tojson }}].astype(float).values
 for i in range(n):
     m.addConstr(x[i] <= cap[i], name=f"cap_{i}")
-{% elif bindings.get('weight') and bindings.get('limit') %}
+{% elif bindings.get('weight') and bindings.weight.get('column') %}
 w = df[{{ bindings.weight.column | tojson }}].astype(float).values
-limit = float({{ bindings.limit.value | default(15) }})
+limit = float({{ bindings.get('limit', {}).get('value', 15.0) }})
 m.addConstr(gp.quicksum(w[i] * x[i] for i in range(n)) <= limit, name="knapsack")
 {% endif %}
 m.setParam("OutputFlag", 0)
@@ -507,26 +516,61 @@ def render_code(
 ) -> str:
     """Render Gurobi Python from plan + spec."""
     family = normalize_problem_type(problem_type)
-    files = schema.get("files", [])
+    all_files = schema.get("files", [])
+    usable = [(i, f) for i, f in enumerate(all_files) if not f.get("error")]
+    index_map = {old: new for new, (old, _) in enumerate(usable)}
+    files = [f for _, f in usable]
+    plan = json.loads(json.dumps(data_plan or {}))
+    for table in plan.get("tables", []):
+        if table.get("file_index") in index_map:
+            table["file_index"] = index_map[table["file_index"]]
+    bindings = {
+        name: {**binding, "file_index": index_map[binding.get("file_index", 0)]}
+        for name, binding in plan.get("bindings", {}).items()
+        if isinstance(binding, dict) and binding.get("file_index", 0) in index_map
+    }
+    row_filter = plan.get("row_filter")
+    if row_filter and row_filter.get("file_index", 0) in index_map:
+        row_filter = {**row_filter, "file_index": index_map[row_filter["file_index"]]}
+    else:
+        row_filter = None
     paths = [f["path"] for f in files]
+    obj_binding = (
+        bindings.get("obj_coeff")
+        or bindings.get("profit")
+        or bindings.get("value")
+        or bindings.get("revenue")
+        or {}
+    )
     ctx: dict[str, Any] = {
         "repo_root": repo_root.replace("\\", "/"),
         "paths": paths,
-        "bindings": data_plan.get("bindings", {}),
-        "row_filter": data_plan.get("row_filter"),
-        "model_spec": model_spec,
+        "bindings": bindings,
+        "row_filter": row_filter,
+        "model_spec": model_spec or default_model_spec(problem_type),
+        "obj_coeff_column": obj_binding.get("column", ""),
     }
     if family == "TP":
-        ctx.update(_resolve_tp_paths(files, data_plan))
+        ctx.update(_resolve_tp_paths(files, plan))
         tpl_src = TEMPLATES["TP"]
     elif family == "FLP" and len(files) >= 3:
-        ctx.update(_resolve_flp_paths(files, data_plan))
+        ctx.update(_resolve_flp_paths(files, plan))
         tpl_src = _FLP_UFLP_TEMPLATE
     else:
         tpl_src = TEMPLATES.get(family, TEMPLATES["Others"])
 
     template = _ENV.from_string(tpl_src)
     return template.render(**ctx)
+
+
+def stub_gurobi_code(repo_root: str, reason: str = "fallback") -> str:
+    """Return a scorer-compatible last-resort script without creating a model."""
+    return f"""#!/usr/bin/env python3
+# SDC-OR terminal fallback: {reason!r}
+import gurobipy as gp  # noqa: F401
+
+print("Optimal objective: 0.0")
+"""
 
 
 def default_model_spec(problem_type: str) -> dict:

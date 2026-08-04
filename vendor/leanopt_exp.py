@@ -1,8 +1,8 @@
 """
 leanopt_exp.py
 ==============
-Unified experiment configuration + run logging + resource accounting for
-LEAN-LLM-OPT.
+Unified experiment configuration, run logging, and resource accounting for
+SDC-OR, derived from the LEAN-LLM-OPT compatibility utilities.
 
 Addresses reviewer requests:
   * Referee 1, Q4  -- "report exact prompts, model versions, retrieval settings,
@@ -47,7 +47,7 @@ Usage (minimal)
 
     LOG.close()
 
-Then:  python aggregate_runs.py runs/ -o tables/
+Then:  python sdc/run.py score && python sdc/run.py report
 """
 
 from __future__ import annotations

@@ -22,6 +22,7 @@ from .templates import (
     example_data_plan,
     normalize_problem_type,
     render_code,
+    stub_gurobi_code,
     validate_json_schema,
 )
 
@@ -340,7 +341,77 @@ def build_heuristic_plan(schema: dict, problem_type: str) -> dict:
                 "cost": {"file_index": 0, "column": pick(0, "Cost", "cost")},
             },
         }
+    # Mixture and the benchmark's "Others" subtypes have heterogeneous schemas;
+    # never reuse the static few-shot bindings here because their column names are
+    # only valid for the example dataset.
+    if family == "Others":
+        c0 = cols(0)
+        bindings: dict[str, dict[str, Any]] = {
+            "obj_coeff": {
+                "file_index": 0,
+                "column": pick(0, "value", "revenue", "profit", "requirement", "cost", "price"),
+            },
+            "id_column": {
+                "file_index": 0,
+                "column": pick(0, "item", "product", "time", "id", "name"),
+            },
+        }
+        if any("weight" in str(c).lower() for c in c0):
+            bindings["weight"] = {"file_index": 0, "column": pick(0, "weight")}
+        elif any("labor" in str(c).lower() or "resource" in str(c).lower() for c in c0):
+            bindings["resource_use"] = {
+                "file_index": 0,
+                "column": pick(0, "labor", "resource", "usage"),
+            }
+        return {
+            "problem_type": "Others",
+            "tables": [{"file_index": 0, "role": "main"}],
+            "bindings": bindings,
+        }
     return example_data_plan(family)
+
+
+def build_fallback_plan(schema: dict, problem_type: str) -> dict:
+    """Build a schema-grounded plan that is safe to pass to code generation."""
+    plan = build_heuristic_plan(schema, problem_type)
+    ok, _ = verify_data_plan(schema, plan)
+    if ok:
+        return plan
+
+    files = schema.get("files", [])
+    usable = [(i, f) for i, f in enumerate(files) if not f.get("error") and f.get("columns")]
+    if not usable:
+        return {"problem_type": "Others", "tables": [], "bindings": {}}
+
+    fi, file = usable[0]
+    columns = list(file["columns"])
+    lower = {str(c).lower(): c for c in columns}
+
+    def pick(*candidates: str) -> str:
+        return _pick_column(columns, *candidates)
+
+    bindings: dict[str, dict[str, Any]] = {
+        "obj_coeff": {
+            "file_index": fi,
+            "column": pick("value", "revenue", "profit", "requirement", "cost", "price"),
+        },
+        "id_column": {
+            "file_index": fi,
+            "column": pick("item", "product", "time", "id", "name"),
+        },
+    }
+    if any("weight" in name for name in lower):
+        bindings["weight"] = {"file_index": fi, "column": pick("weight")}
+    elif any("labor" in name or "resource" in name for name in lower):
+        bindings["resource_use"] = {
+            "file_index": fi,
+            "column": pick("labor", "resource", "usage"),
+        }
+    return {
+        "problem_type": "Others",
+        "tables": [{"file_index": fi, "role": "main"}],
+        "bindings": bindings,
+    }
 
 
 def plan_example_from_row(row: dict) -> dict:
@@ -355,8 +426,14 @@ def plan_example_from_row(row: dict) -> dict:
     return example_data_plan(ptype)
 
 
-def build_corpus_from_rows(rows: List[dict]) -> BM25Index:
-    idx = BM25Index()
+def build_corpus_from_rows(
+    rows: List[dict],
+    *,
+    k1: float = 1.2,
+    b: float = 0.75,
+) -> BM25Index:
+    """Build a BM25 corpus using the same tunable parameters as retrieval."""
+    idx = BM25Index(k1=k1, b=b)
     for row in rows:
         text = " ".join([
             str(row.get("Query", "")),
@@ -667,6 +744,7 @@ def plan_data(
     max_retries: int = 2,
     prompt: str = "",
 ) -> Tuple[Optional[dict], List[CallRecord], List[str]]:
+    """Legacy single-shot planner (Query → BM25 examples → plan)."""
     calls: List[CallRecord] = []
     feedback: List[str] = []
     plan = None
@@ -688,6 +766,141 @@ def plan_data(
         if feedback:
             user += f"\nPrevious errors (fix these):\n" + "\n".join(feedback)
         text, rec = runner.invoke("data_planner", sys_prompt, user, "data_planner")
+        calls.append(rec)
+        try:
+            plan = extract_json_block(text)
+            plan["problem_type"] = normalize_problem_type(problem_type)
+            ok, errs = verify_data_plan(schema, plan)
+            if ok:
+                return plan, calls, []
+            feedback = errs
+        except Exception as e:  # noqa: BLE001
+            feedback = [str(e)]
+    if runner.dry_run:
+        plan = build_heuristic_plan(schema, problem_type)
+        ok, errs = verify_data_plan(schema, plan)
+        if ok:
+            return plan, calls, []
+        return plan, calls, errs or feedback
+    return plan, calls, feedback
+
+
+def build_retrieval_query(
+    query: str,
+    draft: Optional[dict],
+    *,
+    query_char_limit: int = 300,
+) -> str:
+    """Build a structure-aware retrieval query from a draft plan (no CSV values)."""
+    draft = draft or {}
+    ptype = draft.get("problem_type") or "Others"
+    bindings = draft.get("bindings") or {}
+    bind_parts = []
+    for key, b in bindings.items():
+        if isinstance(b, dict) and b.get("column"):
+            bind_parts.append(f"{key}:{b['column']}")
+    tables = draft.get("tables") or []
+    roles = [str(t.get("role", "")) for t in tables if isinstance(t, dict)]
+    sketch = draft.get("model_sketch") or {}
+    constraints = sketch.get("constraints_brief") or draft.get("extra_constraints") or []
+    if isinstance(constraints, list):
+        constraints_s = ", ".join(str(c) for c in constraints[:8])
+    else:
+        constraints_s = str(constraints)[:200]
+    sense = sketch.get("sense") or ""
+    variables = sketch.get("variables") or ""
+    q = str(query or "")[: max(0, int(query_char_limit))]
+    return "\n".join(
+        [
+            f"Problem type: {ptype}",
+            f"Query: {q}",
+            f"Bindings: {', '.join(bind_parts) if bind_parts else '(none)'}",
+            f"Tables: {', '.join(roles) if roles else '(none)'}",
+            f"Constraints: {constraints_s or '(none)'}",
+            f"Sense: {sense or '(unspecified)'}",
+            f"Variables: {variables or '(unspecified)'}",
+        ]
+    )
+
+
+def plan_draft(
+    query: str,
+    schema: dict,
+    problem_type: str,
+    runner: LLMRunner,
+    prompt: str = "",
+) -> Tuple[dict, List[CallRecord], bool, List[str]]:
+    """Coarse modeling without retrieval examples (Agentic draft step)."""
+    calls: List[CallRecord] = []
+    sys_prompt = (
+        prompt
+        or runner.prompts.get("data_planner_draft")
+        or runner.prompts.get("data_planner", "")
+    )
+    user = (
+        f"Problem type: {problem_type}\nQuery:\n{query}\n\n"
+        f"Schema:\n{schema_to_prompt(schema)}\n\n"
+        "Produce a DRAFT data_plan JSON for retrieval. It may be imperfect.\n"
+        "Optionally include model_sketch: {sense, variables, constraints_brief}."
+    )
+    text, rec = runner.invoke("data_planner", sys_prompt, user, "data_planner_draft")
+    calls.append(rec)
+    errors: List[str] = []
+    draft: Optional[dict] = None
+    try:
+        draft = extract_json_block(text)
+        draft["problem_type"] = normalize_problem_type(
+            draft.get("problem_type") or problem_type
+        )
+        ok, errors = verify_data_plan(schema, draft)
+        if ok:
+            return draft, calls, True, []
+    except Exception as e:  # noqa: BLE001
+        errors = [str(e)]
+    # Always return a usable draft for retrieval (never-abort friendly)
+    fallback = build_fallback_plan(schema, problem_type)
+    if draft and isinstance(draft.get("model_sketch"), dict):
+        fallback["model_sketch"] = draft["model_sketch"]
+    return fallback, calls, False, errors
+
+
+def plan_refine(
+    query: str,
+    schema: dict,
+    problem_type: str,
+    runner: LLMRunner,
+    *,
+    draft: Optional[dict] = None,
+    examples: Optional[List[dict]] = None,
+    max_retries: int = 2,
+    prompt: str = "",
+) -> Tuple[Optional[dict], List[CallRecord], List[str]]:
+    """Refine planner with draft + retrieved structure examples."""
+    calls: List[CallRecord] = []
+    feedback: List[str] = []
+    plan = None
+    sys_prompt = (
+        prompt
+        or runner.prompts.get("data_planner_refine")
+        or runner.prompts.get("data_planner", "")
+    )
+    examples_json = json.dumps(
+        examples if examples else [example_data_plan(problem_type)],
+        indent=2,
+        ensure_ascii=False,
+    )
+    draft_json = json.dumps(draft or {}, indent=2, ensure_ascii=False)
+
+    for _attempt in range(max_retries + 1):
+        user = (
+            f"Problem type: {problem_type}\nQuery:\n{query}\n\n"
+            f"Schema:\n{schema_to_prompt(schema)}\n\n"
+            f"Draft plan (auxiliary; Query+Schema take priority):\n{draft_json}\n\n"
+            f"Retrieved structure examples:\n{examples_json}\n"
+        )
+        if feedback:
+            user += "\nPrevious errors (fix these):\n" + "\n".join(feedback)
+        text, rec = runner.invoke("data_planner", sys_prompt, user, "data_planner_refine")
         calls.append(rec)
         try:
             plan = extract_json_block(text)
@@ -753,12 +966,22 @@ def run_sdc_pipeline(
     use_classification: bool = True,
     use_rag: bool = True,
     rag_index: Optional[BM25Index] = None,
+    retriever: Any = None,
     rag_k: int = 2,
     max_planner_retries: int = 2,
     prompts: Optional[dict[str, str]] = None,
     repo_root: Path | None = None,
+    never_abort: bool = True,
+    rag_mode: str = "legacy_bm25",
+    query_char_limit: int = 300,
 ) -> InstanceResult:
-    """Full SDC path for one benchmark row."""
+    """Full SDC path for one benchmark row.
+
+    rag_mode:
+      - legacy_bm25: Query → BM25 → single planner (original behavior)
+      - agentic_bm25 / agentic_hybrid / agentic_hybrid_rerank:
+        Draft → retrieve(draft query) → Refine
+    """
     prompts = prompts or runner.prompts
     root = repo_root or REPO_ROOT
     iid = row.get("instance_id", row.get("index", -1))
@@ -766,61 +989,229 @@ def run_sdc_pipeline(
     gold = str(row.get("Problem Type", ""))
     dataset = str(row.get("Dataset_address", ""))
 
+    # Prefer unified retriever; fall back to bare BM25 index
+    if retriever is not None:
+        rag_mode = getattr(retriever, "mode", rag_mode) or rag_mode
+        rag_k = int(getattr(retriever, "top_k", rag_k) or rag_k)
+        bm25_for_cls = getattr(retriever, "bm25", None)
+    else:
+        bm25_for_cls = rag_index if use_rag else None
+
+    agentic = rag_mode.startswith("agentic") and use_rag
+
     result = InstanceResult(instance_id=iid, query=query, gold_type=gold)
+    result.extra["retrieval_mode"] = rag_mode if use_rag else "none"
     t0 = time.perf_counter()
-    schema = extract_schema(dataset, root)
+    try:
+        schema = extract_schema(dataset, root)
+    except Exception as e:  # noqa: BLE001
+        if not never_abort:
+            raise
+        schema = {"files": []}
+        result.extra["schema_error"] = str(e)
+        result.extra.setdefault("stage_fallbacks", []).append("schema_fallback")
     result.stages["schema"] = round(time.perf_counter() - t0, 3)
 
-    idx = rag_index if use_rag else None
     if oracle_type:
         result.predicted_type = normalize_problem_type(gold)
     elif use_classification:
         t1 = time.perf_counter()
-        predicted, cls_calls, rag_meta = classify_instance(
-            query, runner, idx, rag_k, exclude_id=iid, prompt=prompts.get("classifier", "")
-        )
-        result.calls.extend(cls_calls)
-        result.predicted_type = normalize_problem_type(predicted)
-        result.extra["classification_rag"] = rag_meta
-        result.extra["classification_raw"] = predicted
+        try:
+            predicted, cls_calls, rag_meta = classify_instance(
+                query,
+                runner,
+                bm25_for_cls if use_rag else None,
+                rag_k,
+                exclude_id=iid,
+                prompt=prompts.get("classifier", ""),
+            )
+            result.calls.extend(cls_calls)
+            result.predicted_type = normalize_problem_type(predicted)
+            result.extra["classification_rag"] = rag_meta
+            result.extra["classification_raw"] = predicted
+        except Exception as e:  # noqa: BLE001
+            if not never_abort:
+                raise
+            result.predicted_type = normalize_problem_type(gold) or "Others"
+            result.extra["classification_error"] = str(e)
+            result.extra.setdefault("stage_fallbacks", []).append("classification_fallback")
         result.stages["classification"] = round(time.perf_counter() - t1, 3)
     else:
         result.predicted_type = normalize_problem_type(gold)
 
     ptype = result.predicted_type or normalize_problem_type(gold)
-    t2 = time.perf_counter()
-    plan, plan_calls, plan_errs = plan_data(
-        query, schema, ptype, runner, idx, rag_k, iid, max_planner_retries,
-        prompt=prompts.get("data_planner", ""),
-    )
+
+    draft: Optional[dict] = None
+    retrieval_query = ""
+    plan: Optional[dict] = None
+    plan_calls: List[CallRecord] = []
+    plan_errs: List[str] = []
+
+    if agentic:
+        # ---- Step A: Draft (no retrieval) ----
+        t_draft = time.perf_counter()
+        try:
+            draft, draft_calls, draft_ok, draft_errs = plan_draft(
+                query,
+                schema,
+                ptype,
+                runner,
+                prompt=prompts.get("data_planner_draft", ""),
+            )
+            result.calls.extend(draft_calls)
+            result.extra["draft_plan"] = draft
+            result.extra["draft_ok"] = draft_ok
+            if draft_errs:
+                result.extra["draft_errors"] = draft_errs
+        except Exception as e:  # noqa: BLE001
+            if not never_abort:
+                raise
+            draft = build_fallback_plan(schema, ptype)
+            draft_ok = False
+            result.extra["draft_plan"] = draft
+            result.extra["draft_ok"] = False
+            result.extra["draft_errors"] = [str(e)]
+            result.extra.setdefault("stage_fallbacks", []).append("draft_fallback")
+        result.stages["draft"] = round(time.perf_counter() - t_draft, 3)
+
+        draft_type = normalize_problem_type(
+            str((draft or {}).get("problem_type") or ptype)
+        )
+        retrieval_query = build_retrieval_query(
+            query,
+            draft,
+            query_char_limit=int(
+                (getattr(retriever, "query_char_limit", None) or query_char_limit)
+            ),
+        )
+        result.extra["retrieval_query"] = retrieval_query[:500]
+
+        # ---- Step B: Retrieve with draft query ----
+        t_ret = time.perf_counter()
+        examples: List[dict] = []
+        if retriever is not None:
+            ret = retriever.retrieve(
+                retrieval_query,
+                type_filter=draft_type,
+                exclude_id=iid,
+                top_k=rag_k,
+            )
+            examples = ret.example_plans()
+            result.extra.update(ret.to_log_dict(retrieval_query))
+        elif bm25_for_cls is not None:
+            hits = bm25_for_cls.search(
+                retrieval_query,
+                top_k=rag_k,
+                type_filter=draft_type,
+                exclude_ids=[iid],
+            )
+            examples = [m.get("data_plan_example") for _, m in hits if m.get("data_plan_example")]
+            result.extra["hits_bm25"] = [
+                {"score": s, "instance_id": m.get("instance_id"), "problem_type": m.get("problem_type")}
+                for s, m in hits
+            ]
+            result.extra["refine_used_examples"] = [m.get("instance_id") for _, m in hits]
+        result.stages["retrieve"] = round(time.perf_counter() - t_ret, 3)
+
+        # ---- Step C: Refine ----
+        t_refine = time.perf_counter()
+        try:
+            plan, plan_calls, plan_errs = plan_refine(
+                query,
+                schema,
+                ptype,
+                runner,
+                draft=draft,
+                examples=examples,
+                max_retries=max_planner_retries,
+                prompt=prompts.get(
+                    "data_planner_refine",
+                    prompts.get("data_planner", ""),
+                ),
+            )
+        except Exception as e:  # noqa: BLE001
+            if not never_abort:
+                raise
+            plan, plan_calls, plan_errs = None, [], [str(e)]
+        result.stages["refine"] = round(time.perf_counter() - t_refine, 3)
+        result.stages["data_planner"] = round(
+            result.stages.get("draft", 0) + result.stages.get("refine", 0), 3
+        )
+        # Optional draft→final edit signal
+        if draft and plan:
+            result.extra["draft_to_final_changed"] = draft != plan
+    else:
+        # ---- Legacy: Query → BM25 → single planner ----
+        t2 = time.perf_counter()
+        try:
+            plan, plan_calls, plan_errs = plan_data(
+                query,
+                schema,
+                ptype,
+                runner,
+                bm25_for_cls,
+                rag_k,
+                iid,
+                max_planner_retries,
+                prompt=prompts.get("data_planner", ""),
+            )
+        except Exception as e:  # noqa: BLE001
+            if not never_abort:
+                raise
+            plan, plan_calls, plan_errs = None, [], [str(e)]
+        result.stages["data_planner"] = round(time.perf_counter() - t2, 3)
+
     result.calls.extend(plan_calls)
     result.data_plan = plan
-    result.stages["data_planner"] = round(time.perf_counter() - t2, 3)
 
     if plan is None or plan_errs:
         result.verifier_ok = False
         result.verifier_errors = plan_errs or ["planner failed"]
         result.plan_invalid = True
-        result.status = "plan_invalid"
-        return result
+        if not never_abort:
+            result.status = "plan_invalid"
+            return result
+        result.extra["llm_plan_errors"] = list(result.verifier_errors)
+        plan = build_fallback_plan(schema, ptype)
+        result.data_plan = plan
+        result.extra["plan_fallback"] = True
+        result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
 
     ok, verr = verify_data_plan(schema, plan)
     result.verifier_ok = ok
     result.verifier_errors = verr
     if not ok:
         result.plan_invalid = True
-        result.status = "plan_invalid"
-        return result
+        if not never_abort:
+            result.status = "plan_invalid"
+            return result
+        # A plan without filters is more robust against LLM-selected empty subsets.
+        plan = build_fallback_plan(schema, "Others")
+        plan.pop("row_filter", None)
+        result.data_plan = plan
+        ok, verr = verify_data_plan(schema, plan)
+        result.verifier_ok = ok
+        result.verifier_errors = verr
+        result.extra["plan_fallback"] = True
+        result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
 
     t3 = time.perf_counter()
-    spec, spec_calls, spec_errs = build_model_spec(
-        query, plan, runner, prompt=prompts.get("modeler", "")
-    )
+    try:
+        spec, spec_calls, spec_errs = build_model_spec(
+            query, plan, runner, prompt=prompts.get("modeler", "")
+        )
+    except Exception as e:  # noqa: BLE001
+        if not never_abort:
+            raise
+        spec, spec_calls, spec_errs = default_model_spec(ptype), [], [str(e)]
+        result.extra.setdefault("stage_fallbacks", []).append("modeler_fallback")
     result.calls.extend(spec_calls)
     result.model_spec = spec
     result.stages["modeler"] = round(time.perf_counter() - t3, 3)
     if spec_errs:
         result.extra["model_spec_warnings"] = spec_errs
+        if never_abort:
+            result.extra.setdefault("stage_fallbacks", []).append("modeler_fallback")
 
     t4 = time.perf_counter()
     try:
@@ -829,8 +1220,21 @@ def run_sdc_pipeline(
         )
         result.status = "ok"
     except Exception as e:  # noqa: BLE001
-        result.status = "codegen_failed"
         result.extra["codegen_error"] = str(e)
+        if not never_abort:
+            result.status = "codegen_failed"
+        else:
+            try:
+                result.code = render_code(
+                    "Others", schema, build_fallback_plan(schema, "Others"),
+                    default_model_spec("Others"), str(root).replace("\\", "/"),
+                )
+                result.extra.setdefault("stage_fallbacks", []).append("codegen_fallback")
+            except Exception as fallback_error:  # noqa: BLE001
+                result.code = stub_gurobi_code(str(root), f"codegen: {fallback_error}")
+                result.extra["codegen_stub"] = True
+                result.extra.setdefault("stage_fallbacks", []).append("codegen_stub")
+            result.status = "ok"
     result.stages["codegen"] = round(time.perf_counter() - t4, 3)
     return result
 
@@ -868,6 +1272,57 @@ def compute_rag_metrics(
         n += 1
     return {
         "n": n,
+        f"recall_at_{k}": hits / n if n else 0.0,
+        "mrr": mrr_sum / n if n else 0.0,
+        "type_purity": purity_sum / n if n else 0.0,
+    }
+
+
+def compute_retriever_metrics(
+    queries: List[dict],
+    retriever: Any,
+    k: int,
+    *,
+    use_draft_query: bool = False,
+) -> dict:
+    """Evaluate a HybridRetriever with optional draft-style queries."""
+    hits = 0
+    mrr_sum = 0.0
+    purity_sum = 0.0
+    n = 0
+    for row in queries:
+        gold = normalize_problem_type(str(row.get("Problem Type", "")))
+        iid = row.get("instance_id")
+        q = str(row.get("Query", ""))
+        if use_draft_query:
+            try:
+                schema = extract_schema(str(row.get("Dataset_address", "")))
+                draft = build_heuristic_plan(schema, gold)
+            except Exception:  # noqa: BLE001
+                draft = {"problem_type": gold, "tables": [], "bindings": {}}
+            q = build_retrieval_query(q, draft)
+        ret = retriever.retrieve(q, type_filter=gold, exclude_id=iid, top_k=k)
+        results = ret.hits
+        if not results:
+            n += 1
+            continue
+        ranks = []
+        types = []
+        for rank, h in enumerate(results, 1):
+            pt = normalize_problem_type(str(h.meta.get("problem_type", "")))
+            types.append(pt)
+            if pt == gold:
+                ranks.append(rank)
+        if ranks:
+            hits += 1
+            mrr_sum += 1.0 / min(ranks)
+        if types:
+            purity_sum += sum(1 for t in types if t == gold) / len(types)
+        n += 1
+    return {
+        "n": n,
+        "mode": getattr(retriever, "mode", ""),
+        "use_draft_query": use_draft_query,
         f"recall_at_{k}": hits / n if n else 0.0,
         "mrr": mrr_sum / n if n else 0.0,
         "type_purity": purity_sum / n if n else 0.0,

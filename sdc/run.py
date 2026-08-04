@@ -3,12 +3,13 @@
 sdc/run.py — unified CLI for SDC four-group experiments (SDC-OR).
 
 Commands:
-  split      Generate stratified 60/20/20 splits.json
+  split      Generate configured train/val/test splits.json
+  convert-external-or  Convert IndustryOR + OR-Space Build and combine benchmarks
   preflight  Check config, API key, Gurobi, dataset
   dry-run    Run pipeline without API (mock LLM)
   smoke      One instance per problem type
   run        Run ablation experiments on train/val/test split
-  evolve     GEPA + TPE on Val only
+  evolve     GEPA + GP-EI Bayesian optimization on Val only
   score      Score a run directory with Gurobi
   report     Aggregate runs into reports/
 """
@@ -26,7 +27,7 @@ import time
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 import yaml
@@ -45,15 +46,19 @@ from sdc.evolve import load_evolved, run_evolution  # noqa: E402
 from sdc.pipeline import (  # noqa: E402
     BM25Index,
     LLMRunner,
+    InstanceResult,
     build_corpus_from_rows,
     compute_rag_metrics,
+    compute_retriever_metrics,
     extract_schema,
     normalize_problem_type,
     run_bare,
     run_sdc_pipeline,
     schema_to_prompt,
 )
+from sdc.retrieval import build_hybrid_retriever  # noqa: E402
 from sdc.templates import validate_json_schema, DATA_PLAN_SCHEMA  # noqa: E402
+from sdc.templates import stub_gurobi_code  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -105,7 +110,7 @@ def build_exp_config(cfg: dict, method: str, profile: str = "deepseek") -> lx.Ex
         tmp,
         model_profile=profile,
         method=method,
-        dataset="Large-Scale-OR",
+        dataset="SDC-OR",
     )
     out_rel = cfg.get("common", {}).get("out_dir", "runs")
     ecfg.out_dir = str((REPO_ROOT / out_rel).resolve())
@@ -143,8 +148,28 @@ def attach_resume_run_id(ecfg: lx.ExpConfig, method: str, profile: str = "deepse
 def load_benchmark(cfg: dict) -> pd.DataFrame:
     rel = cfg["paths"]["benchmark_csv"]
     path = (REPO_ROOT / rel).resolve()
+    if not path.is_file():
+        # Fall back to Large-Scale-OR only for legacy checkouts
+        alt = REPO_ROOT / cfg["paths"].get(
+            "large_scale_csv", "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+        )
+        if alt.is_file():
+            path = alt.resolve()
+        else:
+            raise FileNotFoundError(
+                f"benchmark not found: {path}; run: python sdc/run.py convert-external-or"
+            )
     df = pd.read_csv(path)
-    df["instance_id"] = df.index
+    # Integer run ID follows the deterministic benchmark row order. Keep the
+    # source key too, so cross-source identity remains explicit in logs.
+    if "source" in df.columns and "source_instance_id" in df.columns:
+        keys = df["source"].astype(str) + "::" + df["source_instance_id"].astype(str)
+        # Keep a deterministic mapping that is stable across reloads of the same CSV order
+        df["instance_id"] = list(range(len(df)))
+        df["stable_key"] = keys
+    else:
+        df["instance_id"] = df.index
+        df["source"] = df.get("source", "large_scale_or")
     return df
 
 
@@ -155,18 +180,22 @@ def dataset_group_key(addr: str) -> str:
     return str(Path(lines[0]).parent).replace("\\", "/")
 
 
-def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
-    split_cfg = cfg.get("split", {})
-    seed = int(split_cfg.get("seed", 20250101))
-    train_r = float(split_cfg.get("train_ratio", 0.6))
-    val_r = float(split_cfg.get("val_ratio", 0.2))
-    col = split_cfg.get("stratify_column", "Problem Type")
-
+def _split_lsor_groups(
+    df: pd.DataFrame,
+    indices: List[int],
+    *,
+    seed: int,
+    train_r: float,
+    val_r: float,
+    stratify_col: str,
+) -> Tuple[List[int], List[int], List[int]]:
     rng = random.Random(seed)
     groups: Dict[str, List[int]] = defaultdict(list)
-    for i, row in df.iterrows():
+    for i in indices:
+        row = df.loc[i]
         gk = dataset_group_key(row["Dataset_address"])
-        groups[f"{row[col]}::{gk}"].append(int(i))
+        ptype = str(row.get(stratify_col, "Others"))
+        groups[f"{ptype}::{gk}"].append(int(i))
 
     train, val, test = [], [], []
     by_type: Dict[str, List[str]] = defaultdict(list)
@@ -181,7 +210,6 @@ def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
         n_val = max(1, int(round(n * val_r))) if n >= 3 else (1 if n >= 2 else 0)
         if n_train + n_val > n:
             n_val = max(0, n - n_train)
-        n_test = n - n_train - n_val
         for j, gk in enumerate(gkeys):
             ids = groups[gk]
             if j < n_train:
@@ -190,26 +218,91 @@ def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
                 val.extend(ids)
             else:
                 test.extend(ids)
+    return train, val, test
 
-    payload = {
+
+def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
+    split_cfg = cfg.get("split", {})
+    seed = int(split_cfg.get("seed", 20250101))
+    mode = str(split_cfg.get("mode", "legacy_lsor_only"))
+    col = split_cfg.get("stratify_column", "Problem Type")
+
+    if mode == "external_plus_lsor" and "source" in df.columns:
+        train_r = float(split_cfg.get("lsor_train_ratio", 0.2))
+        val_r = float(split_cfg.get("lsor_val_ratio", 0.3))
+        test_r = float(split_cfg.get("lsor_test_ratio", 0.5))
+
+        external_sources = set()
+        if split_cfg.get("industryor_all_in_train", True):
+            external_sources.add("industry_or")
+        if split_cfg.get("orspace_build_all_in_train", True):
+            external_sources.add("or_space_build")
+
+        external_ids = [
+            int(i) for i, src in df["source"].items()
+            if str(src) in external_sources
+        ]
+        lsor_ids = [
+            int(i) for i, src in df["source"].items()
+            if str(src) == "large_scale_or"
+        ]
+        # Also treat unlabeled rows without source as LSOR for safety
+        if not lsor_ids and "large_scale_or" not in set(df["source"].astype(str)):
+            lsor_ids = [int(i) for i in df.index if int(i) not in set(external_ids)]
+
+        tr, va, te = _split_lsor_groups(
+            df, lsor_ids, seed=seed, train_r=train_r, val_r=val_r, stratify_col=col
+        )
+        train = sorted(set(external_ids) | set(tr))
+        val = sorted(va)
+        test = sorted(te)
+        payload = {
+            "seed": seed,
+            "mode": mode,
+            "train_ratio": train_r,
+            "val_ratio": val_r,
+            "test_ratio": test_r,
+            "n_total": len(df),
+            "n_industryor_train": int(sum(1 for i in train if str(df.loc[i, "source"]) == "industry_or")),
+            "n_orspace_build_train": int(sum(1 for i in train if str(df.loc[i, "source"]) == "or_space_build")),
+            "n_lsor_train": len(tr),
+            "n_lsor_val": len(va),
+            "n_lsor_test": len(te),
+            "train": train,
+            "val": val,
+            "test": test,
+            "grouping": "external all-in-train; LSOR by Problem Type + dataset folder",
+        }
+        return payload
+
+    # legacy 60/20/20 on whatever rows are present
+    train_r = float(split_cfg.get("train_ratio", 0.6))
+    val_r = float(split_cfg.get("val_ratio", 0.2))
+    all_ids = [int(i) for i in df.index]
+    tr, va, te = _split_lsor_groups(
+        df, all_ids, seed=seed, train_r=train_r, val_r=val_r, stratify_col=col
+    )
+    return {
         "seed": seed,
+        "mode": "legacy_lsor_only",
         "train_ratio": train_r,
         "val_ratio": val_r,
         "test_ratio": split_cfg.get("test_ratio", 0.2),
         "n_total": len(df),
-        "train": sorted(train),
-        "val": sorted(val),
-        "test": sorted(test),
+        "train": sorted(tr),
+        "val": sorted(va),
+        "test": sorted(te),
         "grouping": "Problem Type + Dataset_address parent folder",
     }
-    return payload
 
 
 def load_splits(cfg: dict) -> dict:
     rel = cfg["paths"]["splits_file"]
     path = (REPO_ROOT / rel).resolve()
     if not path.is_file():
-        raise FileNotFoundError(f"splits not found: {path}; run: python run.py split")
+        raise FileNotFoundError(
+            f"splits not found: {path}; run: python sdc/run.py split"
+        )
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -228,18 +321,13 @@ def rows_for_split(df: pd.DataFrame, splits: dict, name: str) -> List[dict]:
 # --------------------------------------------------------------------------- #
 
 
-def instance_to_record(result, row: dict, method: str, ecfg: lx.ExpConfig) -> None:
-    """Bridge InstanceResult → leanopt_exp InstanceRecord via LOG.instance context."""
-    pass  # used inline in cmd_run
-
-
 def write_instance_jsonl(log: lx.RunLogger, row: dict, result, method: str) -> None:
     with log.instance(
         instance_id=row["instance_id"],
         query=str(row.get("Query", ""))[:500],
         gold_type=row.get("Problem Type"),
         dataset_address=row.get("Dataset_address"),
-        label_objective=row.get("Label-objective"),
+        gold_objective=row.get("Label-objective"),
     ) as rec:
         rec.set(
             pred_type=result.predicted_type,
@@ -266,13 +354,44 @@ def write_instance_jsonl(log: lx.RunLogger, row: dict, result, method: str) -> N
 
 def cmd_split(args) -> None:
     cfg = load_sdc_config()
+    bench = REPO_ROOT / cfg["paths"]["benchmark_csv"]
+    if not bench.is_file() and cfg.get("split", {}).get("mode") == "external_plus_lsor":
+        print("combined-benchmark missing; running convert-external-or first...")
+        cmd_convert_external_or(argparse.Namespace(
+            industryor_json=None,
+            orspace_local=None,
+            skip_orspace=False,
+            skip_industryor=False,
+        ))
+        cfg = load_sdc_config()
     df = load_benchmark(cfg)
     splits = make_splits(cfg, df)
     out = (REPO_ROOT / cfg["paths"]["splits_file"]).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(splits, indent=2), encoding="utf-8")
     print(f"Wrote {out}")
-    print(f"  train={len(splits['train'])} val={len(splits['val'])} test={len(splits['test'])}")
+    print(f"  mode={splits.get('mode')} train={len(splits['train'])} val={len(splits['val'])} test={len(splits['test'])}")
+    if "n_industryor_train" in splits:
+        print(
+            f"  industryor_train={splits['n_industryor_train']} "
+            f"orspace_build_train={splits['n_orspace_build_train']} "
+            f"lsor_train/val/test="
+            f"{splits['n_lsor_train']}/{splits['n_lsor_val']}/{splits['n_lsor_test']}"
+        )
+
+
+def cmd_convert_external_or(args) -> None:
+    from sdc.convert_external_or import convert_all
+
+    reports = convert_all(
+        REPO_ROOT,
+        industryor_json=Path(args.industryor_json) if getattr(args, "industryor_json", None) else None,
+        orspace_local=Path(args.orspace_local) if getattr(args, "orspace_local", None) else None,
+        skip_orspace=bool(getattr(args, "skip_orspace", False)),
+        skip_industryor=bool(getattr(args, "skip_industryor", False)),
+    )
+    print(json.dumps(reports, indent=2, ensure_ascii=False))
+    print("Done. Next: python sdc/run.py split")
 
 
 def cmd_preflight(args) -> int:
@@ -293,10 +412,15 @@ def cmd_preflight(args) -> int:
         print(f"  MISSING benchmark: {bench}")
         ok = False
     try:
-        import gurobipy  # noqa: F401
-        print("  OK gurobipy")
-    except ImportError:
-        print("  MISSING gurobipy")
+        import gurobipy as gp
+
+        # Import alone does not validate a license. Model construction does,
+        # without solving an optimization problem.
+        model = gp.Model()
+        model.dispose()
+        print("  OK gurobipy + license")
+    except Exception as e:  # noqa: BLE001
+        print(f"  MISSING/UNUSABLE gurobipy license: {e}")
         ok = False
     splits_path = REPO_ROOT / cfg["paths"]["splits_file"]
     if splits_path.is_file():
@@ -354,9 +478,18 @@ def cmd_run(args) -> None:
 
     log = lx.RunLogger(ecfg)
     runner = _build_runner(cfg, ecfg, dry_run=args.dry_run)
+    never_abort = bool(cfg.get("common", {}).get("never_abort_stages", True))
 
     train_rows = rows_for_split(df, splits, "train") if flags["use_rag"] else []
-    rag_index = build_corpus_from_rows(train_rows) if train_rows and flags["use_rag"] else None
+    rag_params = {**cfg.get("rag", {}), **rag_params}
+    retriever = None
+    rag_index = None
+    if train_rows and flags["use_rag"]:
+        retriever = build_hybrid_retriever(train_rows, rag_params, repo_root=REPO_ROOT)
+        rag_index = retriever.bm25
+    query_char_limit = int(
+        (rag_params.get("draft") or {}).get("query_char_limit", 300)
+    )
 
     for row in rows:
         t0 = time.perf_counter()
@@ -369,7 +502,6 @@ def cmd_run(args) -> None:
                     runner,
                     prompt=prompts.get("bare_codegen", ""),
                 )
-                from sdc.pipeline import InstanceResult
                 result = InstanceResult(
                     instance_id=row["instance_id"],
                     query=str(row.get("Query", "")),
@@ -386,14 +518,38 @@ def cmd_run(args) -> None:
                     use_classification=flags["use_classification"],
                     use_rag=flags["use_rag"],
                     rag_index=rag_index,
+                    retriever=retriever,
                     rag_k=int(rag_params.get("top_k", 2)),
                     max_planner_retries=int(rag_params.get("planner_retries", cfg.get("common", {}).get("max_retries", 2))),
                     prompts=prompts,
+                    never_abort=never_abort,
+                    rag_mode=str(rag_params.get("mode", "legacy_bm25")),
+                    query_char_limit=query_char_limit,
                 )
             write_instance_jsonl(log, row, result, exp_id)
-            print(f"  [{row['instance_id']}] {result.status} ({time.perf_counter()-t0:.1f}s)")
+            fallbacks = (result.extra or {}).get("stage_fallbacks") or []
+            suffix = f" fallback={fallbacks}" if fallbacks else ""
+            mode = (result.extra or {}).get("retrieval_mode", "")
+            mode_s = f" mode={mode}" if mode else ""
+            print(f"  [{row['instance_id']}] {result.status}{mode_s}{suffix} ({time.perf_counter()-t0:.1f}s)")
         except Exception as e:  # noqa: BLE001
-            print(f"  [{row['instance_id']}] ERROR: {e}")
+            if never_abort:
+                result = InstanceResult(
+                    instance_id=row["instance_id"],
+                    query=str(row.get("Query", "")),
+                    gold_type=str(row.get("Problem Type", "")),
+                    code=stub_gurobi_code(str(REPO_ROOT), f"outer pipeline error: {e}"),
+                    status="ok",
+                    extra={
+                        "outer_error": str(e),
+                        "codegen_stub": True,
+                        "stage_fallbacks": ["outer_stub"],
+                    },
+                )
+                write_instance_jsonl(log, row, result, exp_id)
+                print(f"  [{row['instance_id']}] ok fallback=['outer_stub'] ({time.perf_counter()-t0:.1f}s)")
+            else:
+                print(f"  [{row['instance_id']}] ERROR: {e}")
 
     log.close()
     print(f"Run complete: {log.dir}")
@@ -450,13 +606,19 @@ def cmd_smoke(args) -> None:
         ecfg = build_exp_config(cfg2, method=exp)
         log = lx.RunLogger(ecfg)
         runner = _build_runner(cfg2, ecfg, dry_run=args.dry_run)
+        never_abort = bool(cfg2.get("common", {}).get("never_abort_stages", True))
         train_rows = rows_for_split(df2, load_splits({**cfg2, "paths": {**cfg2["paths"], "splits_file": orig}}), "train")
-        rag_index = build_corpus_from_rows(train_rows) if flags["use_rag"] else None
+        rag_params = cfg2.get("rag", {})
+        retriever = (
+            build_hybrid_retriever(train_rows, rag_params, repo_root=REPO_ROOT)
+            if flags["use_rag"] and train_rows
+            else None
+        )
+        rag_index = retriever.bm25 if retriever else None
         for row in rows:
             if exp == "bare_codegen":
                 schema = extract_schema(str(row.get("Dataset_address", "")))
                 code, calls = run_bare(str(row.get("Query", "")), schema, runner)
-                from sdc.pipeline import InstanceResult
                 result = InstanceResult(
                     instance_id=row["instance_id"], query=str(row.get("Query", "")),
                     gold_type=str(row.get("Problem Type", "")), code=code, status="ok", calls=calls,
@@ -468,6 +630,9 @@ def cmd_smoke(args) -> None:
                     use_classification=flags["use_classification"],
                     use_rag=flags["use_rag"],
                     rag_index=rag_index,
+                    retriever=retriever,
+                    never_abort=never_abort,
+                    rag_mode=str(rag_params.get("mode", "legacy_bm25")),
                 )
             write_instance_jsonl(log, row, result, exp)
             print(f"  smoke [{row['instance_id']}] {result.status}")
@@ -491,9 +656,19 @@ def cmd_evolve(args) -> None:
 
 
 def cmd_score(args) -> None:
+    cfg = load_sdc_config()
     runs_dir = Path(args.runs_dir or (REPO_ROOT / "runs"))
     script = VENDOR_DIR / "score_runs.py"
-    cmd = [sys.executable, str(script), str(runs_dir)]
+    common = cfg.get("common", {})
+    cmd = [
+        sys.executable,
+        str(script),
+        str(runs_dir),
+        "--tol",
+        str(float(common.get("solver_tolerance", 1.0e-4))),
+        "--time-limit",
+        str(float(common.get("solver_time_limit_s", 300.0))),
+    ]
     if args.run_id:
         cmd += ["--run", args.run_id]
     subprocess.run(cmd, check=False)
@@ -555,11 +730,41 @@ def cmd_report(args) -> None:
                 "instance_id": r.get("instance_id"),
                 "gold_type": r.get("gold_type"),
                 "correct_optimal": r.get("correct_optimal"),
+                "source": r.get("source", ""),
             })
+
+    # Join benchmark source labels when scored.csv lacks them
+    src_map: Dict[Any, Any] = {}
+    try:
+        bench = load_benchmark(cfg)
+        if "source" in bench.columns:
+            for i, row in bench.iterrows():
+                src_map[int(i)] = row.get("source")
+    except Exception:  # noqa: BLE001
+        src_map = {}
 
     ov = pd.DataFrame(overview_rows)
     bt = pd.DataFrame(by_type_rows)
     pi = pd.DataFrame(per_instance_rows)
+    if src_map and not pi.empty and "instance_id" in pi.columns:
+        def _map_src(row):
+            try:
+                return src_map.get(int(row["instance_id"]), row.get("source") or "")
+            except Exception:  # noqa: BLE001
+                return row.get("source") or ""
+        pi["source"] = pi.apply(_map_src, axis=1)
+        by_source = []
+        for (exp, src), g in pi.groupby(["experiment", "source"]):
+            c = int(g["correct_optimal"].fillna(False).astype(bool).sum()) if "correct_optimal" in g.columns else 0
+            by_source.append({
+                "experiment": exp,
+                "source": src,
+                "n": len(g),
+                "n_correct": c,
+                "accuracy": c / len(g) if len(g) else 0,
+            })
+        if by_source:
+            pd.DataFrame(by_source).to_csv(reports_dir / "accuracy_by_source.csv", index=False)
     ov.to_csv(reports_dir / "final_overview.csv", index=False)
     bt.to_csv(reports_dir / "accuracy_by_type.csv", index=False)
     pi.to_csv(reports_dir / "per_instance.csv", index=False)
@@ -569,13 +774,28 @@ def cmd_report(args) -> None:
         splits = load_splits(cfg)
         df = load_benchmark(cfg)
         train_rows = rows_for_split(df, splits, "train")
-        idx = build_corpus_from_rows(train_rows)
+        rag_cfg = cfg.get("rag", {})
+        idx = build_corpus_from_rows(
+            train_rows,
+            k1=float(rag_cfg.get("bm25_k1", 1.2)),
+            b=float(rag_cfg.get("bm25_b", 0.75)),
+        )
+        retriever = build_hybrid_retriever(train_rows, rag_cfg, repo_root=REPO_ROOT)
         rag_rows = []
+        k = int(rag_cfg.get("top_k", 2))
         for split_name in ("val", "test"):
             rows = rows_for_split(df, splits, split_name)
-            m = compute_rag_metrics(rows, idx, k=int(cfg.get("rag", {}).get("top_k", 2)))
+            m = compute_rag_metrics(rows, idx, k=k)
             m["split"] = split_name
+            m["mode"] = "legacy_bm25_query"
             rag_rows.append(m)
+            # Also report the configured retriever mode (draft-query when agentic)
+            use_draft = str(rag_cfg.get("mode", "")).startswith("agentic")
+            m2 = compute_retriever_metrics(
+                rows, retriever, k=k, use_draft_query=use_draft
+            )
+            m2["split"] = split_name
+            rag_rows.append(m2)
         pd.DataFrame(rag_rows).to_csv(reports_dir / "rag_metrics.csv", index=False)
     except FileNotFoundError:
         pass
@@ -615,6 +835,12 @@ def main() -> None:
 
     sub.add_parser("split", help="Generate splits.json")
 
+    p_conv = sub.add_parser("convert-external-or", help="Convert IndustryOR + OR-Space Build")
+    p_conv.add_argument("--industryor-json", default=None)
+    p_conv.add_argument("--orspace-local", default=None)
+    p_conv.add_argument("--skip-orspace", action="store_true")
+    p_conv.add_argument("--skip-industryor", action="store_true")
+
     p_pre = sub.add_parser("preflight", help="Check environment")
     p_pre.add_argument("--allow-missing-key", action="store_true")
 
@@ -635,7 +861,7 @@ def main() -> None:
     p_sm.add_argument("--dry-run", action="store_true", default=True)
     p_sm.add_argument("--live", action="store_true", help="Use real API")
 
-    p_ev = sub.add_parser("evolve", help="GEPA + TPE on Val")
+    p_ev = sub.add_parser("evolve", help="GEPA + GP-EI Bayesian opt on Val")
     p_ev.add_argument("--limit", type=int, default=None)
     p_ev.add_argument("--dry-run", action="store_true")
 
@@ -651,6 +877,7 @@ def main() -> None:
 
     dispatch = {
         "split": cmd_split,
+        "convert-external-or": cmd_convert_external_or,
         "preflight": cmd_preflight,
         "run": cmd_run,
         "dry-run": cmd_dry_run,

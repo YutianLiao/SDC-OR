@@ -4,7 +4,7 @@ score_runs.py
 =============
 Execute the generated gurobipy code of every logged instance, compare the
 objective value against the ground truth, and write the gold_labels.csv that
-aggregate_runs.py needs to fill in its accuracy columns.
+the SDC-OR report command uses to aggregate accuracy columns.
 
     python score_runs.py runs/                       # score everything
     python score_runs.py runs/ --run <run_id>        # one run only
@@ -403,8 +403,7 @@ def main() -> int:
     else:
         print("\nno instance produced a solvable model in this selection.")
 
-    print("\nnext: python aggregate_runs.py runs/ -o tables/ "
-          f"--gold {args.out}")
+    print("\nnext: python sdc/run.py report")
     return 0
 
 

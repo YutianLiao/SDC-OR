@@ -47,25 +47,32 @@ export DEEPSEEK_API_KEY="sk-..."
 
 ---
 
-## 3. 预检与数据切分
+## 3. 外部集转换、预检与切分
 
 **务必在仓库根目录 `sdc-or/` 下运行所有命令。**
 
 ```bash
-py sdc/run.py preflight --allow-missing-key   # 无 key 时可先检查数据与目录
-py sdc/run.py split                           # 生成 sdc/splits.json (60/20/20)
+# 首次：从 HuggingFace 拉取并转换 IndustryOR + OR-Space Build，生成 combined-benchmark。
+# 这些外部数据在克隆后需要网络访问 HuggingFace 才能生成。
+python sdc/run.py convert-external-or
+
+# 正式实验前：检查 API Key、数据、切分与可用的 Gurobi license
+python sdc/run.py preflight
+python sdc/run.py split                           # external_plus_lsor → sdc/splits.json
 ```
 
-预期输出：`train=55  val=21  test=25`（共 101 题）。
+预期输出：`train=219  val=31  test=51`（共 301 题；IndustryOR/OR-Space 全进 train；LSOR 因组级切分为 19/31/51，对应目标比例 20/30/50）。
 
 ---
 
-## 4. 离线验证（无需 API、无需 Gurobi 亦可跑大部分）
+## 4. 纯离线验证（无需 API、无需 Gurobi）
+
+如果尚未配置有效的 Gurobi license，可跳过上节的 `preflight`，直接执行：
 
 ```bash
-py -m pytest sdc/tests/test_offline.py -v
-py sdc/run.py dry-run --limit 3
-py sdc/run.py smoke
+python -m pytest sdc/tests/test_offline.py -v
+python sdc/run.py dry-run --limit 3
+python sdc/run.py smoke
 ```
 
 `dry-run` 使用 mock LLM，验证 pipeline 与日志结构；**不代表最终准确率**。
@@ -75,15 +82,15 @@ py sdc/run.py smoke
 ## 5. 四组实验（Test 集，需 API + Gurobi）
 
 ```bash
-py sdc/run.py run --experiment bare_codegen --split test
-py sdc/run.py run --experiment sdc_oracle --split test
-py sdc/run.py run --experiment sdc_full --split test
+python sdc/run.py run --experiment bare_codegen --split test
+python sdc/run.py run --experiment sdc_oracle --split test
+python sdc/run.py run --experiment sdc_full --split test
 
-py sdc/run.py evolve                              # 仅 Val，GEPA + TPE
-py sdc/run.py run --experiment sdc_evolved --split test
+python sdc/run.py evolve                              # 仅 Val，GEPA + GP-EI（真实 Gurobi）
+python sdc/run.py run --experiment sdc_evolved --split test
 
-py sdc/run.py score
-py sdc/run.py report
+python sdc/run.py score
+python sdc/run.py report
 ```
 
 支持断点续跑：`--resume`。
@@ -108,7 +115,7 @@ py sdc/run.py report
 | ID | 分类 | RAG | 自进化 | 说明 |
 |----|:----:|:---:|:------:|------|
 | bare_codegen | ✗ | ✗ | ✗ | 单次 LLM 直接生成 Gurobi 代码 |
-| sdc_oracle | ✗ | ✓ | ✗ | Gold Type 路由 + SDC |
+| sdc_oracle | ✗ | ✓ | ✗ | 主表 `Problem Type` 路由 + SDC |
 | sdc_full | ✓ | ✓ | ✗ | BM25 分类 + 完整 SDC |
 | sdc_evolved | ✓ | ✓ | ✓ | sdc_full + Val 进化 prompts/RAG |
 
@@ -117,13 +124,13 @@ py sdc/run.py report
 ## 常见问题
 
 **CSV 找不到**  
-→ 确认在仓库根目录运行，且存在 `Test_Dataset/Large-scale-or/`。
+→ 确认在仓库根目录运行。若缺少 `combined-benchmark.csv`、`Test_Dataset/IndustryOR/` 或 `Test_Dataset/OR-Space/`，先执行 `python sdc/run.py convert-external-or`。
 
 **`gurobipy` 导入失败**  
 → 安装 Gurobi 并激活 license；`preflight` 会提示。
 
 **成本显示 `missing_price`**  
-→ 在 `sdc/config.yaml` 的 `pricing` 中填写 DeepSeek 单价；否则只报告 token 数。
+→ 在 `sdc/config.yaml` 的 `model_profiles.deepseek.pricing` 下填写 `input_per_1m` 与 `output_per_1m`；否则只报告 token 数。
 
 **想了解原理与实现**  
 → 架构 [`docs/GUIDE.md`](docs/GUIDE.md)；代码级讲解 [`docs/LEARNING.md`](docs/LEARNING.md)。
@@ -134,4 +141,4 @@ py sdc/run.py report
 
 - 架构与数据契约：[`docs/GUIDE.md`](docs/GUIDE.md)
 - 实现学习笔记：[`docs/LEARNING.md`](docs/LEARNING.md)
-- 许可证与 vendor 说明：[`LICENSE`](LICENSE)、[`NOTICE`](NOTICE)
+- 许可证与第三方说明：[`LICENSE.txt`](LICENSE.txt)、[`NOTICE.md`](NOTICE.md)

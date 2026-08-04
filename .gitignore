@@ -9,6 +9,7 @@ venv/
 runs/
 reports/
 evolution/
+.cache/
 sdc/_merged_exp_config.yaml
 sdc/_smoke_config.yaml
 sdc/smoke_splits.json
