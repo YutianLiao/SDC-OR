@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Run artifacts
+runs/
+reports/
+evolution/
+sdc/_merged_exp_config.yaml
+sdc/_smoke_config.yaml
+sdc/smoke_splits.json
+gold_labels.csv
+scored_all.csv
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/

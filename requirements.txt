@@ -1,0 +1,7 @@
+pandas>=2.0
+pyyaml>=6.0
+jinja2>=3.1
+langchain-openai>=0.2
+langchain-core>=0.3
+gurobipy>=11.0
+pytest>=8.0
