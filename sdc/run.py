@@ -1,22 +1,10 @@
 #!/usr/bin/env python3
-"""
-sdc/run.py — unified CLI for SDC four-group experiments (SDC-OR).
-
-Commands:
-  split      Generate configured train/val/test splits.json
-  convert-external-or  Convert IndustryOR + OR-Space Build and combine benchmarks
-  preflight  Check config, API key, Gurobi, dataset
-  dry-run    Run pipeline without API (mock LLM)
-  smoke      One instance per problem type
-  run        Run ablation experiments on train/val/test split
-  evolve     GEPA + GP-EI Bayesian optimization on Val only
-  score      Score a run directory with Gurobi
-  report     Aggregate runs into reports/
-"""
+"""SDC-OR command-line interface."""
 
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -56,14 +44,13 @@ from sdc.pipeline import (  # noqa: E402
     run_sdc_pipeline,
     schema_to_prompt,
 )
+from sdc.parallel import map_parallel, resolve_workers  # noqa: E402
 from sdc.retrieval import build_hybrid_retriever  # noqa: E402
 from sdc.templates import validate_json_schema, DATA_PLAN_SCHEMA  # noqa: E402
 from sdc.templates import stub_gurobi_code  # noqa: E402
 
 
-# --------------------------------------------------------------------------- #
 # Config
-# --------------------------------------------------------------------------- #
 
 
 def load_sdc_config(path: Path | None = None) -> dict:
@@ -140,36 +127,18 @@ def attach_resume_run_id(ecfg: lx.ExpConfig, method: str, profile: str = "deepse
     return latest
 
 
-# --------------------------------------------------------------------------- #
 # Dataset & splits
-# --------------------------------------------------------------------------- #
 
 
 def load_benchmark(cfg: dict) -> pd.DataFrame:
     rel = cfg["paths"]["benchmark_csv"]
     path = (REPO_ROOT / rel).resolve()
     if not path.is_file():
-        # Fall back to Large-Scale-OR only for legacy checkouts
-        alt = REPO_ROOT / cfg["paths"].get(
-            "large_scale_csv", "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+        raise FileNotFoundError(
+            f"benchmark not found: {path}; expected Large-Scale-OR CSV at paths.benchmark_csv"
         )
-        if alt.is_file():
-            path = alt.resolve()
-        else:
-            raise FileNotFoundError(
-                f"benchmark not found: {path}; run: python sdc/run.py convert-external-or"
-            )
     df = pd.read_csv(path)
-    # Integer run ID follows the deterministic benchmark row order. Keep the
-    # source key too, so cross-source identity remains explicit in logs.
-    if "source" in df.columns and "source_instance_id" in df.columns:
-        keys = df["source"].astype(str) + "::" + df["source_instance_id"].astype(str)
-        # Keep a deterministic mapping that is stable across reloads of the same CSV order
-        df["instance_id"] = list(range(len(df)))
-        df["stable_key"] = keys
-    else:
-        df["instance_id"] = df.index
-        df["source"] = df.get("source", "large_scale_or")
+    df["instance_id"] = list(range(len(df)))
     return df
 
 
@@ -224,70 +193,19 @@ def _split_lsor_groups(
 def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
     split_cfg = cfg.get("split", {})
     seed = int(split_cfg.get("seed", 20250101))
-    mode = str(split_cfg.get("mode", "legacy_lsor_only"))
     col = split_cfg.get("stratify_column", "Problem Type")
-
-    if mode == "external_plus_lsor" and "source" in df.columns:
-        train_r = float(split_cfg.get("lsor_train_ratio", 0.2))
-        val_r = float(split_cfg.get("lsor_val_ratio", 0.3))
-        test_r = float(split_cfg.get("lsor_test_ratio", 0.5))
-
-        external_sources = set()
-        if split_cfg.get("industryor_all_in_train", True):
-            external_sources.add("industry_or")
-        if split_cfg.get("orspace_build_all_in_train", True):
-            external_sources.add("or_space_build")
-
-        external_ids = [
-            int(i) for i, src in df["source"].items()
-            if str(src) in external_sources
-        ]
-        lsor_ids = [
-            int(i) for i, src in df["source"].items()
-            if str(src) == "large_scale_or"
-        ]
-        # Also treat unlabeled rows without source as LSOR for safety
-        if not lsor_ids and "large_scale_or" not in set(df["source"].astype(str)):
-            lsor_ids = [int(i) for i in df.index if int(i) not in set(external_ids)]
-
-        tr, va, te = _split_lsor_groups(
-            df, lsor_ids, seed=seed, train_r=train_r, val_r=val_r, stratify_col=col
-        )
-        train = sorted(set(external_ids) | set(tr))
-        val = sorted(va)
-        test = sorted(te)
-        payload = {
-            "seed": seed,
-            "mode": mode,
-            "train_ratio": train_r,
-            "val_ratio": val_r,
-            "test_ratio": test_r,
-            "n_total": len(df),
-            "n_industryor_train": int(sum(1 for i in train if str(df.loc[i, "source"]) == "industry_or")),
-            "n_orspace_build_train": int(sum(1 for i in train if str(df.loc[i, "source"]) == "or_space_build")),
-            "n_lsor_train": len(tr),
-            "n_lsor_val": len(va),
-            "n_lsor_test": len(te),
-            "train": train,
-            "val": val,
-            "test": test,
-            "grouping": "external all-in-train; LSOR by Problem Type + dataset folder",
-        }
-        return payload
-
-    # legacy 60/20/20 on whatever rows are present
     train_r = float(split_cfg.get("train_ratio", 0.6))
-    val_r = float(split_cfg.get("val_ratio", 0.2))
+    val_r = float(split_cfg.get("val_ratio", 0.1))
+    test_r = float(split_cfg.get("test_ratio", 0.3))
     all_ids = [int(i) for i in df.index]
     tr, va, te = _split_lsor_groups(
         df, all_ids, seed=seed, train_r=train_r, val_r=val_r, stratify_col=col
     )
     return {
         "seed": seed,
-        "mode": "legacy_lsor_only",
         "train_ratio": train_r,
         "val_ratio": val_r,
-        "test_ratio": split_cfg.get("test_ratio", 0.2),
+        "test_ratio": test_r,
         "n_total": len(df),
         "train": sorted(tr),
         "val": sorted(va),
@@ -316,9 +234,7 @@ def rows_for_split(df: pd.DataFrame, splits: dict, name: str) -> List[dict]:
     return rows
 
 
-# --------------------------------------------------------------------------- #
 # Logging helpers
-# --------------------------------------------------------------------------- #
 
 
 def write_instance_jsonl(log: lx.RunLogger, row: dict, result, method: str) -> None:
@@ -338,60 +254,34 @@ def write_instance_jsonl(log: lx.RunLogger, row: dict, result, method: str) -> N
             verifier_ok=result.verifier_ok,
             verifier_errors=result.verifier_errors,
             plan_invalid=result.plan_invalid,
+            ir_valid=getattr(result, "ir_valid", False),
+            ir_errors=getattr(result, "ir_errors", []),
             stages=result.stages,
             **{f"extra_{k}": v for k, v in result.extra.items()},
         )
         if result.plan_invalid:
             rec.extra["plan_invalid"] = True
-        if result.status in ("failed", "plan_invalid", "codegen_failed"):
+        if getattr(result, "ir_valid", True) is False:
+            rec.extra["ir_invalid"] = True
+        if result.status in ("failed", "plan_invalid", "codegen_failed", "ir_invalid"):
             rec.status = "failed"
 
 
-# --------------------------------------------------------------------------- #
 # Commands
-# --------------------------------------------------------------------------- #
 
 
 def cmd_split(args) -> None:
     cfg = load_sdc_config()
-    bench = REPO_ROOT / cfg["paths"]["benchmark_csv"]
-    if not bench.is_file() and cfg.get("split", {}).get("mode") == "external_plus_lsor":
-        print("combined-benchmark missing; running convert-external-or first...")
-        cmd_convert_external_or(argparse.Namespace(
-            industryor_json=None,
-            orspace_local=None,
-            skip_orspace=False,
-            skip_industryor=False,
-        ))
-        cfg = load_sdc_config()
     df = load_benchmark(cfg)
     splits = make_splits(cfg, df)
     out = (REPO_ROOT / cfg["paths"]["splits_file"]).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(splits, indent=2), encoding="utf-8")
     print(f"Wrote {out}")
-    print(f"  mode={splits.get('mode')} train={len(splits['train'])} val={len(splits['val'])} test={len(splits['test'])}")
-    if "n_industryor_train" in splits:
-        print(
-            f"  industryor_train={splits['n_industryor_train']} "
-            f"orspace_build_train={splits['n_orspace_build_train']} "
-            f"lsor_train/val/test="
-            f"{splits['n_lsor_train']}/{splits['n_lsor_val']}/{splits['n_lsor_test']}"
-        )
-
-
-def cmd_convert_external_or(args) -> None:
-    from sdc.convert_external_or import convert_all
-
-    reports = convert_all(
-        REPO_ROOT,
-        industryor_json=Path(args.industryor_json) if getattr(args, "industryor_json", None) else None,
-        orspace_local=Path(args.orspace_local) if getattr(args, "orspace_local", None) else None,
-        skip_orspace=bool(getattr(args, "skip_orspace", False)),
-        skip_industryor=bool(getattr(args, "skip_industryor", False)),
+    print(
+        f"  train={len(splits['train'])} val={len(splits['val'])} "
+        f"test={len(splits['test'])} (n={splits['n_total']})"
     )
-    print(json.dumps(reports, indent=2, ensure_ascii=False))
-    print("Done. Next: python sdc/run.py split")
 
 
 def cmd_preflight(args) -> int:
@@ -427,6 +317,39 @@ def cmd_preflight(args) -> int:
         print(f"  OK splits {splits_path}")
     else:
         print("  NOTE splits not yet generated (run split)")
+
+    codegen_mode = str(cfg.get("codegen", {}).get("mode", "ir_recipes"))
+    print(f"  codegen.mode={codegen_mode}")
+    if getattr(args, "check_ir", False):
+        from sdc.ir_codegen import default_model_ir, render_ir_code, verify_model_ir
+        from sdc.templates import example_data_plan, render_code
+
+        plan = example_data_plan("NRM")
+        ir = default_model_ir("NRM")
+        ok_ir, errs = verify_model_ir(plan, ir)
+        print(f"  IR verify NRM: ok={ok_ir} errs={errs}")
+        # Causal check: sense flip changes source
+        schema = {"files": [{"path": "dummy.csv", "columns": ["Revenue", "Demand", "Initial Inventory"], "error": None}]}
+        # Use real NRM if available
+        try:
+            df = load_benchmark(cfg)
+            nrm = df[df["Problem Type"].astype(str).str.startswith("NRM")].head(1)
+            if len(nrm):
+                from sdc.pipeline import extract_schema
+                schema = extract_schema(str(nrm.iloc[0]["Dataset_address"]))
+                plan = example_data_plan("NRM")
+        except Exception:  # noqa: BLE001
+            pass
+        ir_max = default_model_ir("NRM")
+        ir_min = copy.deepcopy(ir_max)
+        ir_min["sense"] = "minimize"
+        c1 = render_code("NRM", schema, plan, ir_max, str(REPO_ROOT), codegen_mode="ir_recipes")
+        c2 = render_code("NRM", schema, plan, ir_min, str(REPO_ROOT), codegen_mode="ir_recipes")
+        if "MAXIMIZE" in c1 and "MINIMIZE" in c2 and c1 != c2:
+            print("  OK IR causal sense flip")
+        else:
+            print("  FAIL IR causal sense flip")
+            ok = False
     return 0 if ok else 1
 
 
@@ -437,6 +360,10 @@ def _experiment_flags(cfg: dict, exp_id: str) -> dict:
         "use_classification": exp.get("use_classification", False),
         "use_rag": exp.get("use_rag", False),
         "use_evolved": exp.get("use_evolved", False),
+        "no_type_routing": exp.get("no_type_routing", False),
+        "joint_plan_model": exp.get("joint_plan_model", False),
+        "codegen_mode": exp.get("codegen_mode") or cfg.get("codegen", {}).get("mode", "ir_recipes"),
+        "rag_overrides": exp.get("rag_overrides") or {},
     }
 
 
@@ -482,6 +409,7 @@ def cmd_run(args) -> None:
 
     train_rows = rows_for_split(df, splits, "train") if flags["use_rag"] else []
     rag_params = {**cfg.get("rag", {}), **rag_params}
+    rag_params.update(flags.get("rag_overrides") or {})
     retriever = None
     rag_index = None
     if train_rows and flags["use_rag"]:
@@ -490,8 +418,12 @@ def cmd_run(args) -> None:
     query_char_limit = int(
         (rag_params.get("draft") or {}).get("query_char_limit", 300)
     )
+    codegen_mode = str(flags.get("codegen_mode") or cfg.get("codegen", {}).get("mode", "ir_recipes"))
+    filter_by_type = rag_params.get("filter_by_type", True)
+    workers = resolve_workers(getattr(args, "workers", None), cfg)
+    print(f"[run] workers={workers} n={len(rows)}")
 
-    for row in rows:
+    def _process(row: dict) -> Tuple[dict, InstanceResult, float]:
         t0 = time.perf_counter()
         try:
             if exp_id == "bare_codegen":
@@ -523,15 +455,13 @@ def cmd_run(args) -> None:
                     max_planner_retries=int(rag_params.get("planner_retries", cfg.get("common", {}).get("max_retries", 2))),
                     prompts=prompts,
                     never_abort=never_abort,
-                    rag_mode=str(rag_params.get("mode", "legacy_bm25")),
+                    rag_mode=str(rag_params.get("mode", "agentic_hybrid_rerank")),
                     query_char_limit=query_char_limit,
+                    no_type_routing=bool(flags.get("no_type_routing")),
+                    joint_plan_model=bool(flags.get("joint_plan_model")),
+                    codegen_mode=codegen_mode,
+                    filter_by_type=bool(filter_by_type) if filter_by_type is not None else None,
                 )
-            write_instance_jsonl(log, row, result, exp_id)
-            fallbacks = (result.extra or {}).get("stage_fallbacks") or []
-            suffix = f" fallback={fallbacks}" if fallbacks else ""
-            mode = (result.extra or {}).get("retrieval_mode", "")
-            mode_s = f" mode={mode}" if mode else ""
-            print(f"  [{row['instance_id']}] {result.status}{mode_s}{suffix} ({time.perf_counter()-t0:.1f}s)")
         except Exception as e:  # noqa: BLE001
             if never_abort:
                 result = InstanceResult(
@@ -546,10 +476,29 @@ def cmd_run(args) -> None:
                         "stage_fallbacks": ["outer_stub"],
                     },
                 )
-                write_instance_jsonl(log, row, result, exp_id)
-                print(f"  [{row['instance_id']}] ok fallback=['outer_stub'] ({time.perf_counter()-t0:.1f}s)")
             else:
-                print(f"  [{row['instance_id']}] ERROR: {e}")
+                result = InstanceResult(
+                    instance_id=row["instance_id"],
+                    query=str(row.get("Query", "")),
+                    gold_type=str(row.get("Problem Type", "")),
+                    status="failed",
+                    extra={"outer_error": str(e)},
+                )
+        return row, result, time.perf_counter() - t0
+
+    # Compute concurrently; flush logs in input order for stable jsonl.
+    outcomes = map_parallel(_process, rows, workers=workers)
+    for row, result, elapsed in outcomes:
+        err = (result.extra or {}).get("outer_error")
+        if result.status == "failed" and not never_abort and err and not result.code:
+            print(f"  [{row['instance_id']}] ERROR: {err}")
+            continue
+        write_instance_jsonl(log, row, result, exp_id)
+        fallbacks = (result.extra or {}).get("stage_fallbacks") or []
+        suffix = f" fallback={fallbacks}" if fallbacks else ""
+        mode = (result.extra or {}).get("retrieval_mode", "")
+        mode_s = f" mode={mode}" if mode else ""
+        print(f"  [{row['instance_id']}] {result.status}{mode_s}{suffix} ({elapsed:.1f}s)")
 
     log.close()
     print(f"Run complete: {log.dir}")
@@ -615,7 +564,10 @@ def cmd_smoke(args) -> None:
             else None
         )
         rag_index = retriever.bm25 if retriever else None
-        for row in rows:
+        workers = resolve_workers(getattr(args, "workers", None), cfg2)
+        print(f"[smoke] {exp} workers={workers} n={len(rows)}")
+
+        def _smoke_one(row: dict) -> Tuple[dict, InstanceResult]:
             if exp == "bare_codegen":
                 schema = extract_schema(str(row.get("Dataset_address", "")))
                 code, calls = run_bare(str(row.get("Query", "")), schema, runner)
@@ -632,8 +584,17 @@ def cmd_smoke(args) -> None:
                     rag_index=rag_index,
                     retriever=retriever,
                     never_abort=never_abort,
-                    rag_mode=str(rag_params.get("mode", "legacy_bm25")),
+                    rag_mode=str(rag_params.get("mode", "agentic_hybrid_rerank")),
+                    no_type_routing=bool(flags.get("no_type_routing")),
+                    joint_plan_model=bool(flags.get("joint_plan_model")),
+                    codegen_mode=str(flags.get("codegen_mode") or "ir_recipes"),
+                    filter_by_type=bool((flags.get("rag_overrides") or {}).get(
+                        "filter_by_type", rag_params.get("filter_by_type", True)
+                    )),
                 )
+            return row, result
+
+        for row, result in map_parallel(_smoke_one, rows, workers=workers):
             write_instance_jsonl(log, row, result, exp)
             print(f"  smoke [{row['instance_id']}] {result.status}")
         log.close()
@@ -651,7 +612,11 @@ def cmd_evolve(args) -> None:
     ecfg = build_exp_config(cfg, method="sdc_evolve")
     runner = _build_runner(cfg, ecfg, dry_run=args.dry_run)
     out_dir = (REPO_ROOT / cfg["paths"]["evolution_dir"]).resolve()
-    artifact = run_evolution(cfg, train_rows, val_rows, runner, out_dir)
+    workers = resolve_workers(getattr(args, "workers", None), cfg)
+    print(f"[evolve] workers={workers} val_n={len(val_rows)}")
+    artifact = run_evolution(
+        cfg, train_rows, val_rows, runner, out_dir, workers=workers,
+    )
     print(json.dumps({k: artifact[k] for k in ("best", "total_evolution_cost_usd") if k in artifact}, indent=2))
 
 
@@ -660,6 +625,7 @@ def cmd_score(args) -> None:
     runs_dir = Path(args.runs_dir or (REPO_ROOT / "runs"))
     script = VENDOR_DIR / "score_runs.py"
     common = cfg.get("common", {})
+    workers = resolve_workers(getattr(args, "workers", None), cfg)
     cmd = [
         sys.executable,
         str(script),
@@ -668,9 +634,12 @@ def cmd_score(args) -> None:
         str(float(common.get("solver_tolerance", 1.0e-4))),
         "--time-limit",
         str(float(common.get("solver_time_limit_s", 300.0))),
+        "--workers",
+        str(workers),
     ]
     if args.run_id:
         cmd += ["--run", args.run_id]
+    print(f"[score] workers={workers}")
     subprocess.run(cmd, check=False)
 
 
@@ -680,7 +649,17 @@ def cmd_report(args) -> None:
     reports_dir = (REPO_ROOT / cfg["paths"]["reports_dir"]).resolve()
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    experiments = ["bare_codegen", "sdc_oracle", "sdc_full", "sdc_evolved"]
+    experiments = [
+        "bare_codegen",
+        "sdc_oracle",
+        "sdc_typed_oracle",
+        "sdc_typed_oracle_joint",
+        "sdc_full",
+        "sdc_full_joint",
+        "sdc_evolved",
+        "codegen_legacy",
+        "codegen_ir",
+    ]
     overview_rows = []
     by_type_rows = []
     per_instance_rows = []
@@ -826,50 +805,146 @@ def cmd_report(args) -> None:
     else:
         md_lines.append("(no runs)\n")
     (reports_dir / "final_overview.md").write_text("\n".join(md_lines), encoding="utf-8")
+
+    # Ablation planner/modeler if both arms present
+    try:
+        abl_rows = []
+        for exp in ("sdc_typed_oracle", "sdc_typed_oracle_joint", "sdc_full", "sdc_full_joint"):
+            for r in overview_rows:
+                if r.get("experiment") == exp:
+                    abl_rows.append(r)
+        if abl_rows:
+            pd.DataFrame(abl_rows).to_csv(
+                reports_dir / "ablation_planner_modeler.csv", index=False
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
     print(f"Reports written to {reports_dir}")
 
 
+def cmd_rag_survey(args) -> None:
+    """Offline RAG quality survey (+ optional LLM Judge)."""
+    from sdc.rag_eval import (
+        aggregate_judge,
+        judge_retrieval,
+        survey_retrieval,
+    )
+
+    cfg = load_sdc_config()
+    df = load_benchmark(cfg)
+    splits = load_splits(cfg)
+    train_rows = rows_for_split(df, splits, "train")
+    split_name = args.split
+    query_rows = rows_for_split(df, splits, split_name)
+    if args.limit:
+        query_rows = query_rows[: args.limit]
+
+    modes = [m.strip() for m in (args.modes or "").split(",") if m.strip()] or None
+    rag_cfg = cfg.get("rag", {})
+    reports_dir = (REPO_ROOT / cfg["paths"]["reports_dir"]).resolve()
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    rows = survey_retrieval(
+        train_rows, query_rows, rag_cfg,
+        split=split_name, modes=modes, repo_root=REPO_ROOT,
+    )
+    out_csv = reports_dir / "rag_survey.csv"
+    pd.DataFrame(rows).to_csv(out_csv, index=False)
+    print(f"Wrote {out_csv} ({len(rows)} rows)")
+
+    if args.judge:
+        ecfg = build_exp_config(cfg, method="rag_survey")
+        runner = _build_runner(cfg, ecfg, dry_run=args.dry_run)
+        mode = (modes[0] if modes else rag_cfg.get("mode", "agentic_hybrid_rerank"))
+        workers = resolve_workers(getattr(args, "workers", None), cfg)
+        print(f"[rag-survey] judge workers={workers}")
+        judged = judge_retrieval(
+            runner, train_rows, query_rows, rag_cfg,
+            split=split_name, mode=str(mode),
+            filter_by_type=not args.no_type_filter,
+            prompt=cfg.get("prompts", {}).get("rag_judge", ""),
+            limit=args.limit,
+            repo_root=REPO_ROOT,
+            workers=workers,
+        )
+        judge_path = reports_dir / "rag_judge.jsonl"
+        judge_path.write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in judged) + "\n",
+            encoding="utf-8",
+        )
+        agg = aggregate_judge(judged)
+        (reports_dir / "rag_judge_summary.json").write_text(
+            json.dumps(agg, indent=2), encoding="utf-8"
+        )
+        print(f"Wrote {judge_path}; summary={agg}")
+
+
+EXPERIMENT_CHOICES = [
+    "bare_codegen",
+    "sdc_oracle",
+    "sdc_typed_oracle",
+    "sdc_typed_oracle_joint",
+    "sdc_full",
+    "sdc_full_joint",
+    "sdc_evolved",
+    "codegen_legacy",
+    "codegen_ir",
+]
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="SDC four-group experiment runner")
+    parser = argparse.ArgumentParser(description="SDC experiment runner")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("split", help="Generate splits.json")
 
-    p_conv = sub.add_parser("convert-external-or", help="Convert IndustryOR + OR-Space Build")
-    p_conv.add_argument("--industryor-json", default=None)
-    p_conv.add_argument("--orspace-local", default=None)
-    p_conv.add_argument("--skip-orspace", action="store_true")
-    p_conv.add_argument("--skip-industryor", action="store_true")
-
     p_pre = sub.add_parser("preflight", help="Check environment")
     p_pre.add_argument("--allow-missing-key", action="store_true")
+    p_pre.add_argument("--check-ir", action="store_true", help="Verify IR codegen causal gate")
 
     p_run = sub.add_parser("run", help="Run one experiment")
-    p_run.add_argument("--experiment", required=True,
-                       choices=["bare_codegen", "sdc_oracle", "sdc_full", "sdc_evolved"])
+    p_run.add_argument("--experiment", required=True, choices=EXPERIMENT_CHOICES)
     p_run.add_argument("--split", default="test", choices=["train", "val", "test"])
     p_run.add_argument("--limit", type=int, default=None)
     p_run.add_argument("--dry-run", action="store_true")
     p_run.add_argument("--resume", action="store_true")
+    p_run.add_argument(
+        "--workers", type=int, default=None,
+        help="Instance concurrency (default: common.max_workers / SDC_MAX_WORKERS)",
+    )
 
     p_dr = sub.add_parser("dry-run", help="Mock LLM pipeline")
     p_dr.add_argument("--experiment", default=None)
     p_dr.add_argument("--split", default="test")
     p_dr.add_argument("--limit", type=int, default=5)
+    p_dr.add_argument("--workers", type=int, default=None)
 
     p_sm = sub.add_parser("smoke", help="One instance per type")
     p_sm.add_argument("--dry-run", action="store_true", default=True)
     p_sm.add_argument("--live", action="store_true", help="Use real API")
+    p_sm.add_argument("--workers", type=int, default=None)
 
     p_ev = sub.add_parser("evolve", help="GEPA + GP-EI Bayesian opt on Val")
     p_ev.add_argument("--limit", type=int, default=None)
     p_ev.add_argument("--dry-run", action="store_true")
+    p_ev.add_argument("--workers", type=int, default=None)
 
     p_sc = sub.add_parser("score", help="Score runs with Gurobi")
     p_sc.add_argument("--runs-dir", default=None)
     p_sc.add_argument("--run-id", default=None)
+    p_sc.add_argument("--workers", type=int, default=None)
 
     sub.add_parser("report", help="Aggregate reports")
+
+    p_rag = sub.add_parser("rag-survey", help="RAG quality survey (+ optional Judge)")
+    p_rag.add_argument("--split", default="val", choices=["train", "val", "test"])
+    p_rag.add_argument("--modes", default="", help="Comma-separated rag modes")
+    p_rag.add_argument("--judge", action="store_true")
+    p_rag.add_argument("--no-type-filter", action="store_true")
+    p_rag.add_argument("--limit", type=int, default=None)
+    p_rag.add_argument("--dry-run", action="store_true")
+    p_rag.add_argument("--workers", type=int, default=None)
 
     args = parser.parse_args()
     if args.command == "smoke" and args.live:
@@ -877,7 +952,6 @@ def main() -> None:
 
     dispatch = {
         "split": cmd_split,
-        "convert-external-or": cmd_convert_external_or,
         "preflight": cmd_preflight,
         "run": cmd_run,
         "dry-run": cmd_dry_run,
@@ -885,6 +959,7 @@ def main() -> None:
         "evolve": cmd_evolve,
         "score": cmd_score,
         "report": cmd_report,
+        "rag-survey": cmd_rag_survey,
     }
     fn = dispatch[args.command]
     rc = fn(args)

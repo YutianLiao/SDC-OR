@@ -1,577 +1,749 @@
-# 从零理解 SDC-OR：LLM、检索、模板与自进化
+# SDC-OR 学习书
 
-> **适合谁**：会一点 Python、知道 CSV 是表格文件，但还不熟悉 RAG、BM25、Jinja2、Gurobi 或贝叶斯优化的读者。
-> **目标**：读完后，你不仅知道本项目“调用了什么”，还应理解每种技术解决什么问题、为什么这样组合，以及可以从哪段代码开始验证。
-> **如何使用**：每章先读“概念”，再看“项目中的实现”。不必一开始就阅读全部源码。
+本书目标不是罗列仓库文件，而是讲清三件事：
 
----
+1. **一条题从自然语言走到 Gurobi 目标值，中间每一步在干什么**；
+2. **每一步为什么这样设计（原理）**；
+3. **关键数据结构 / 算法 / 超参在实现里具体长什么样（技术细节 + 真实样例）**。
 
-## 目录
-
-1. [先看全局：这个项目在解决什么](#1-先看全局这个项目在解决什么)
-2. [最小背景：什么是运筹优化与 Gurobi](#2-最小背景什么是运筹优化与-gurobi)
-3. [为什么不能直接让 LLM 读完整张 CSV](#3-为什么不能直接让-llm-读完整张-csv)
-4. [SDC：让 LLM 负责结构，让程序负责数值](#4-sdc让-llm-负责结构让程序负责数值)
-5. [检索增强生成 RAG：先找范例，再回答](#5-检索增强生成-rag先找范例再回答)
-6. [BM25：不依赖向量模型的关键词检索](#6-bm25不依赖向量模型的关键词检索)
-7. [混合检索：BM25、向量、RRF 与重排](#7-混合检索bm25向量rrf-与重排)
-8. [把不可靠的文本变成可靠输入：JSON、校验与重试](#8-把不可靠的文本变成可靠输入json校验与重试)
-9. [Jinja2：为什么代码生成要用模板](#9-jinja2为什么代码生成要用模板)
-10. [自进化：GEPA 风格 Prompt 搜索](#10-自进化gepa-风格-prompt-搜索)
-11. [超参搜索：从 TPE 思想到 GP-EI 贝叶斯优化](#11-超参搜索从-tpe-思想到-gp-ei-贝叶斯优化)
-12. [实验如何避免自欺欺人：切分、评分与报告](#12-实验如何避免自欺欺人切分评分与报告)
-13. [建议的源码阅读路线](#13-建议的源码阅读路线)
-14. [术语表与常见误解](#14-术语表与常见误解)
+入口是 `python sdc/run.py`，默认配置在 `sdc/config.yaml`。下面所有例子都来自当前基准 `Test_Dataset/Large-scale-or/Large-scale-or-101.csv`。
 
 ---
 
-## 1. 先看全局：这个项目在解决什么
+## 0. 一句话问题定义
 
-### 1.1 输入与输出
+给定：自然语言优化题 + 若干 CSV + 最优目标值真值。  
+希望：自动生成可执行的 Python/Gurobi 程序，且 `ObjVal` 与真值在容差内一致。
 
-一条优化题通常包含：
+直接把整张 CSV 塞进 LLM 有三个问题：
 
-- **题面（Query）**：例如“选择生产多少种产品，使利润最大且不超过机器工时”；
-- **数据表（CSV）**：产品利润、工时、库存等数值；
-- **标准答案（Label-objective）**：该题的最优目标值，用于评测。
-
-目标是把前两者转成一段可执行的 Python + Gurobi 代码，并让其求出的目标值与标准答案一致。
-
-```text
-自然语言题面 + CSV 数据
-        ↓
-理解“每列表示什么、约束是什么”
-        ↓
-生成 Gurobi 优化模型
-        ↓
-求解并得到目标值
-```
-
-### 1.2 SDC-OR 的核心分工
-
-项目的名称是 **Schema-Driven Codegen（SDC，模式驱动代码生成）**。它把工作拆开：
-
-| 谁负责 | 做什么 | 原因 |
-|---|---|---|
-| LLM | 理解题意、识别列含义、选择约束结构 | 擅长语言与抽象推理 |
-| Python 模板 | `read_csv`、循环、读取真实数值、拼 Gurobi 表达式 | 确定、可复现，不会抄错数字 |
-| Gurobi | 真正求最优解 | 专业求解器比 LLM 可靠 |
-
-完整链路如下：
-
-```text
-Query + CSV 路径
-  → Schema（列名、类型、少量样例）
-  → 可选分类（这是运输、分配还是选址问题？）
-  → Data Plan（哪张表、哪一列扮演什么角色？）
-  → Verifier（列名和过滤条件合法吗？）
-  → Model Spec（目标与约束的抽象描述）
-  → Jinja2 模板渲染 Python/Gurobi
-  → Gurobi 求解
-  → 与标准目标值比较
-```
-
-### 1.3 只需知道的一份项目地图
-
-| 文件 | 初学时把它理解为 |
+| 问题 | 后果 |
 |---|---|
-| `sdc/run.py` | 命令行入口，负责串联“切分、运行、进化、评分” |
-| `sdc/pipeline.py` | 一道题从输入到生成代码的主流程 |
-| `sdc/retrieval.py` | 检索相关算法：BM25、向量检索、融合、重排 |
-| `sdc/templates.py` | Jinja2 模板和 JSON 契约 |
-| `sdc/evolve.py` | Prompt 进化与候选方案评估 |
-| `sdc/bo.py` | 高斯过程（GP）贝叶斯优化 |
-| `sdc/scoring.py` | 进化期间调用 Gurobi 并判断答案对错 |
+| 上下文太长 | 大表放不进 prompt，或放进去也贵、慢 |
+| 数值抄写不可靠 | LLM 容易改数字、漏行 |
+| 难复现 | 同题多次运行输出漂移 |
 
----
-
-## 2. 最小背景：什么是运筹优化与 Gurobi
-
-### 2.1 运筹优化在做什么
-
-运筹优化（Operations Research, OR）研究的是：在**目标**和**限制条件**同时存在时，怎样做出最优决策。
-
-以生产问题为例：
-
-- 决策：产品 A、B 各生产多少件，记为 \(x_A, x_B\)；
-- 目标：最大化总利润；
-- 约束：机器工时和原料不能超过可用量。
-
-数学上可写为：
-
-\[
-\max \ 30x_A+50x_B
-\]
-
-\[
-\text{s.t.}\quad
-2x_A+4x_B\le100,\quad
-x_A+3x_B\le90,\quad
-x_A,x_B\ge0
-\]
-
-### 2.2 Gurobi 是什么
-
-Gurobi 是求解优化问题的软件库。Python 代码不需要自己枚举所有 \(x_A,x_B\)，而是把目标和约束交给 Gurobi：
-
-```python
-import gurobipy as gp
-from gurobipy import GRB
-
-m = gp.Model()
-x_a = m.addVar(lb=0, name="x_a")
-x_b = m.addVar(lb=0, name="x_b")
-m.setObjective(30 * x_a + 50 * x_b, GRB.MAXIMIZE)
-m.addConstr(2 * x_a + 4 * x_b <= 100)
-m.addConstr(x_a + 3 * x_b <= 90)
-m.optimize()
-print(m.ObjVal)
-```
-
-本项目的任务不是“让 LLM 算答案”，而是让 LLM 和模板合作生成这类模型。
-
----
-
-## 3. 为什么不能直接让 LLM 读完整张 CSV
-
-最直观的方案是把题面和 CSV 全部粘进 prompt，让 LLM 直接写代码。它的问题在数据变大时会迅速暴露：
-
-1. **上下文有限**：几千行 CSV 可能根本放不下；
-2. **复制错误**：模型可能漏行、改数字或把字符串当数值；
-3. **不可审计**：代码里的数组从何而来难以核查；
-4. **成本高**：每道题重复发送大量数字。
-
-例如，正确的代码应在运行时读取真实数据：
-
-```python
-df = pd.read_csv("products.csv")
-profit = df["Profit"].to_numpy()
-```
-
-而不是让 LLM 在代码中手抄：
-
-```python
-# 容易截断或抄错，不推荐
-profit = [30, 50, 42, 17, ...]
-```
-
-这就是 SDC 的基本原则：**结构可以交给模型推理，数值必须回到原始 CSV。**
-
----
-
-## 4. SDC：让 LLM 负责结构，让程序负责数值
-
-### 4.1 Schema 是什么
-
-Schema（模式）不是完整表，而是表的“说明书”：
+SDC-OR 的核心分工：
 
 ```text
-文件：products.csv
-列：Product, Profit, MachineHours, Material
-类型：object, float64, float64, float64
-行数：2000
-前 3 行：...
+LLM 只做「结构」：题型、表角色、列绑定、约束配方
+程序做「数值」：pandas 读完整 CSV → 渲染 Gurobi → 求解评分
 ```
 
-它让 LLM 能回答“`Profit` 是利润列吗？”而不必看到 2000 个具体利润数值。
+因此流水线里出现的 `schema`、`data_plan`、`model_ir` 都不携带完整数值表；完整数字只在生成代码执行时读取。
 
-项目入口：`pipeline.extract_schema()` 与 `schema_to_prompt()`。
+---
 
-### 4.2 Data Plan：把题意映射到列
+## 1. 端到端主流程（先建立心智模型）
 
-Data Plan 是 LLM 输出的 JSON，回答“哪张表和哪几列分别是什么”：
+默认实验 `sdc_full`（分类 + Agentic 检索 + 分离 Planner/Modeler）大致是：
+
+```text
+Benchmark 一行
+  │
+  ├─① extract_schema        CSV → 列名/dtype/行数/前 3 行样本
+  ├─② classify（可选）       Query (+ BM25 范例) → 题型标签
+  ├─③ plan_draft            Query + Schema + 题型 → 草稿 data_plan（可错）
+  ├─④ build_retrieval_query 草稿 → 结构化检索 query（无数值）
+  ├─⑤ retrieve              Train 语料上 BM25 ⊕ 向量 → RRF → CrossEncoder
+  ├─⑥ plan_refine           Query+Schema 权威 + 草稿 + 范例 → 最终 data_plan
+  ├─⑦ modeler               data_plan → 闭集 model_ir（sense/变量/recipe）
+  ├─⑧ render_ir_code        Jinja2 把 IR + bindings 渲染成 Gurobi Python
+  └─⑨ score                 隔离子进程跑代码，比对 Label-objective
+```
+
+读后续章节时，始终对照这张图：每一节都是其中某个方框的放大。
+
+---
+
+## 2. 基准数据长什么样（真实字段）
+
+主表 101 行。核心列：
+
+| 列名 | 含义 |
+|---|---|
+| `Query` | 自然语言题面 |
+| `Dataset_address` | 一个或多个 CSV 相对路径（换行分隔） |
+| `Problem Type` | 基准题型标签 |
+| `Label-objective` | 最优目标值真值（浮点/整数） |
+| `Label-model` | 金标结构 JSON（含 `data_plan`、`model_spec`） |
+
+题型分布（当前文件）：NRM 25、RA 22、Mixture 18、UFLP 14、TP 9、AP 5，其余为 `Others -...` 子类。
+
+### 2.1 真实案例 A：运输问题 TP（多表）
+
+```text
+Problem Type: TP
+Label-objective: 172752.8246
+
+Dataset_address:
+Test_Dataset/Large-scale-or/TP_testing/TP1/customer_demand.csv
+Test_Dataset/Large-scale-or/TP_testing/TP1/supply_capacity.csv
+Test_Dataset/Large-scale-or/TP_testing/TP1/transportation_costs.csv
+
+Query（节选）:
+Amazon operates multiple distribution centers ... daily demand ... in
+"customer_demand.csv" ... supply capacity ... "supply_capacity.csv" ...
+transportation cost ... "transportation_costs.csv" ... minimizing the
+total transportation cost.
+```
+
+金标 `Label-model` 里的 `data_plan`（结构，不是数值）：
 
 ```json
 {
+  "problem_type": "TP",
+  "tables": [
+    {"file_index": 0, "role": "demand"},
+    {"file_index": 1, "role": "supply"},
+    {"file_index": 2, "role": "cost"}
+  ],
+  "bindings": {
+    "demand_id": {"file_index": 0, "column": "customer"},
+    "demand":    {"file_index": 0, "column": "demand"},
+    "supply_id": {"file_index": 1, "column": "Unnamed: 0"},
+    "supply":    {"file_index": 1, "column": "supply_capacity"},
+    "cost":      {"file_index": 2, "column": "C1"}
+  }
+}
+```
+
+读法：
+
+- `file_index` 对应 `Dataset_address` 解析后的第几个文件（从 0 起）；
+- `role` 是语义角色（需求表 / 供给表 / 成本表）；
+- `bindings` 把抽象量（demand、supply、cost）绑到真实列名。
+
+金标里的 `model_spec` 仍可能用自然语言式 `expr`（人工标注习惯）。**运行时默认路径不会执行这些自由文本**，而是转成/生成闭集 `recipe`（见第 7 节）。
+
+### 2.2 真实案例 B：收益管理 NRM（单表）
+
+```text
+Problem Type: NRM
+Label-objective: 4003445.21
+Dataset_address: Test_Dataset/Large-scale-or/NRM_testing/NRM1/MobileSalesDataset.csv
+```
+
+对应 CSV 真实表头与几行：
+
+```csv
+Product Name,Revenue,Demand,Initial Inventory
+Adams Group_service,1003.56,10,80
+Anderson-Leach_against,549.92,6,40
+```
+
+金标 bindings 会指向 `Revenue` / `Demand` / `Initial Inventory`。LLM 在 prompt 里只看到列名和 head(3)，不会看到全部 70+ 行；生成代码里才 `pd.read_csv(...)` 读全表。
+
+### 2.3 真实案例 C：资源分配 RA（两表）
+
+```text
+Problem Type: RA
+Label-objective: 150660
+Dataset_address:
+.../RA_testing/RA1/BakerySales1/capacity.csv
+.../RA_testing/RA1/BakerySales1/products.csv
+```
+
+典型绑定：`profit←products.Value`，`resource_use←products.Weight`，`resource_limit←capacity.Capacity`。数学上就是加权背包式资源上界。
+
+### 2.4 为什么切分要按「题型 + 数据目录」
+
+同一物理 CSV 目录可能对应多道题面。若随机把它们分到 Train/Test，检索可能从「同数据不同题」泄漏结构。切分键是：
+
+```text
+normalize(Problem Type) + "::" + Dataset_address 第一条路径的父目录
+```
+
+例如 TP1 三表同属目录 `.../TP_testing/TP1/`，整组一起进 Train 或 Val 或 Test。  
+职责分离：
+
+| 集合 | 用途 |
+|---|---|
+| Train | 只建检索语料 |
+| Val | 只做 prompt / RAG 超参选择（evolve） |
+| Test | 只做最终泛化评测；禁止回头调参 |
+
+当前比例约 60% / 10% / 30% → 约 train=55、val=11、test=35。
+
+---
+
+## 3. Schema：给 LLM 看什么、不看什么
+
+`extract_schema()` 对每个 CSV 只提取：
+
+```json
+{
+  "path": "Test_Dataset/.../customer_demand.csv",
+  "columns": ["customer", "demand"],
+  "dtypes": {"customer": "str", "demand": "int64"},
+  "n_rows": 18,
+  "sample": [
+    {"customer": "C1", "demand": "4415"},
+    {"customer": "C2", "demand": "5430"},
+    {"customer": "C3", "demand": "81"}
+  ],
+  "error": null
+}
+```
+
+**原理**：列名 + 少量样本足以做「列绑定」；行级数值留给求解器。  
+编码：先 UTF-8，失败再 GBK。样本值截断到 80 字符。  
+`schema_to_prompt()` 把上述结构格式化成：
+
+```text
+File 0: .../customer_demand.csv
+  columns: ['customer', 'demand']
+  dtypes: {...}
+  n_rows: 18
+  head(3): [...]
+File 1: ...
+```
+
+这就是 Planner/Draft/Refine 输入里的 Schema 块。
+
+---
+
+## 4. 题型路由：标签如何影响后续路径
+
+系统把基准标签归一化为少数族：`NRM / TP / RA / AP / FLP / Others`。  
+例如 `UFLP` → 按 FLP 族处理；`Mixture`、`Others -Knapsack` → Others。
+
+三种路由模式（实验开关）：
+
+| 模式 | `predicted_type` 来源 | 在测什么 |
+|---|---|---|
+| `oracle_type` | 直接用主表 `Problem Type` | 分类完美时的上界 |
+| `use_classification` | LLM 分类器输出 | 端到端真实路径 |
+| `no_type_routing` | 强制 `Others` | 无题型路由时 SDC 能否硬扛 |
+
+分类器 system prompt 要求**只输出一行标签**（NRM/RA/TP/...）。可选地先用 BM25 从 Train 取相似题面当 few-shot。  
+失败且 `never_abort_stages=true` 时，会回退到 gold type 以便批处理继续——日志会标 `classification_fallback`，**不能把回退当成分类成功**。
+
+题型决定两件事：默认 `model_ir` 骨架，以及检索时是否 `filter_by_type`（同题型语料优先）。
+
+---
+
+## 5. Data Plan：从题意到「列契约」
+
+`data_plan` 是整条流水线的中枢契约。最小形状：
+
+```json
+{
+  "problem_type": "NRM",
   "tables": [{"file_index": 0, "role": "products"}],
   "bindings": {
-    "profit": {"file_index": 0, "column": "Profit"},
-    "machine_use": {"file_index": 0, "column": "MachineHours"}
+    "obj_coeff":    {"file_index": 0, "column": "Revenue"},
+    "demand_ub":    {"file_index": 0, "column": "Demand"},
+    "inventory_ub": {"file_index": 0, "column": "Initial Inventory"}
   },
   "row_filter": null
 }
 ```
 
-这比让模型随意写 Python 更安全：后续程序可以检查 JSON 是否完整、列名是否真的存在。
+### 5.1 各字段在干什么
 
-### 4.3 Model Spec：描述数学骨架
-
-Model Spec 继续描述“要建什么模型”，例如最大化、变量类型、需要哪些约束；它不负责填入具体系数。随后模板将 Data Plan + Model Spec 转成可执行代码。
-
-对应流程在 `pipeline.run_sdc_pipeline()`：
-
-```text
-Schema → 分类 → Data Plan → 校验 → Model Spec → 模板渲染
-```
-
----
-
-## 5. 检索增强生成 RAG：先找范例，再回答
-
-### 5.1 RAG 是什么
-
-RAG（Retrieval-Augmented Generation，检索增强生成）不是重新训练模型，而是在提问前先从一个“资料库”中找几条相关内容，连同问题一起交给 LLM。
-
-类比开卷考试：
-
-```text
-没有 RAG：只靠记忆答题
-有 RAG：先翻到两道相似例题，再答题
-```
-
-本项目把 **Train 集的题目及其结构范例**建成语料库；当处理 Val/Test 中的新题时，检索相似问题的 Data Plan 结构，帮助模型避免从零开始猜列绑定和约束角色。
-
-### 5.2 RAG 在本项目中不检索什么
-
-一个常见误解是“RAG 会从 CSV 中找几行数据”。本项目明确避免这样做：
-
-- 检索对象：训练题的题面、题型、结构范例；
-- 不检索对象：当前题 CSV 的具体数值行；
-- 原因：抽到部分数据行不能代表完整约束，容易造成信息缺失。
-
-### 5.3 一次检索如何进入 Prompt
-
-```text
-当前题：怎样从仓库向客户运输并最小化运费？
-        ↓
-检索到：两道运输问题的结构范例
-        ↓
-Prompt = 当前题 + 当前题 Schema + 范例 Data Plan
-        ↓
-LLM 生成当前题的 Data Plan
-```
-
-代码入口：`pipeline.build_corpus_from_rows()` 与 `retrieval.build_hybrid_retriever()`。
-
----
-
-## 6. BM25：不依赖向量模型的关键词检索
-
-### 6.1 BM25 要解决的问题
-
-给定查询“warehouse customer transportation cost”，如何从一百道历史题中找到运输问题？最朴素的方法是数关键词重合，但会遇到两个问题：
-
-- “cost” 到处出现，区分度很低；
-- 一篇文档很长时，关键词多不一定更相关。
-
-BM25 是经典的信息检索评分公式，用三个因素处理它们：
-
-1. **词频**：词在某篇文档出现得多，通常更相关；
-2. **逆文档频率（IDF）**：罕见词比常见词更有区分力；
-3. **长度归一化**：避免长文档仅凭字多得分高。
-
-### 6.2 IDF 的直觉
-
-若“transportation”只出现在 3/100 道题中，它很有价值；若“maximize”出现在 80/100 道题中，它价值较低。BM25 用 IDF 表达这种差异：
-
-\[
-\mathrm{IDF}(t)=\log\left(1+\frac{N-\mathrm{df}(t)+0.5}{\mathrm{df}(t)+0.5}\right)
-\]
-
-其中 \(N\) 是文档数，\(\mathrm{df}(t)\) 是包含词 \(t\) 的文档数。
-
-### 6.3 BM25 如何在项目里运行
-
-`pipeline.BM25Index` 会：
-
-1. 将文本分词（英文、数字、下划线和汉字）；
-2. 为 Train 语料建立倒排统计和 IDF；
-3. 用当前 Query 对每篇候选题打分；
-4. 返回 `top_k` 条结构范例。
-
-常用参数：
-
-| 参数 | 初学者解释 |
+| 字段 | 原理 |
 |---|---|
-| `top_k` | 最后交给 LLM 的范例数量 |
-| `k1` | 词频增长多快趋于饱和 |
-| `b` | 对长文本长度惩罚的程度 |
-| `type_filter` | 只在同类题型中检索，减少不相干范例 |
+| `tables[].role` | 告诉下游「第 i 个文件扮演什么角色」，多表题必须对齐 |
+| `bindings` | 抽象优化量 → `(file_index, column)`；后续 IR 只引用 binding 名，不写死列名 |
+| `row_filter` | 可选行过滤（`contains` / `eq` / `ne` / `in`），对应题面里「只考虑某类产品」 |
 
-BM25 的优点是无需额外模型或 API，且命中原因可解释；不足是难理解同义词，例如“depot”与“warehouse”未必直接匹配。
+### 5.2 验证器在检查什么
 
----
+`verify_data_plan()` 不只做 JSON schema，还做语义检查：
 
-## 7. 混合检索：BM25、向量、RRF 与重排
+1. `file_index` 指向可读文件；
+2. binding 列名必须在该文件 schema 中存在；
+3. `row_filter` 的列/算子合法，且过滤后非空；
+4. TP/FLP 等题型要求关键角色与 binding 齐全。
 
-BM25 只看词面。为补充它，本项目也提供向量检索和重排器，并可组合为混合检索（配置 `rag.mode`）。
+失败信息会拼进下一次 Planner 的 feedback。`max_retries=2` ⇒ 最多 3 次尝试。
 
-### 7.1 向量检索：按语义找相似
+### 5.3 为什么允许启发式回退
 
-Embedding（向量嵌入）会把一句文本编码成一串浮点数。语义相近的句子在向量空间中通常距离更近：
-
-```text
-"ship from depot to stores"  ──语义相近──  "transport warehouse goods to customers"
-```
-
-项目可用 `sentence-transformers` 编码文本、FAISS 查找近邻。它能补上词面不同但意思相近的情况。
-
-### 7.2 为什么不直接选 BM25 或向量其中一个
-
-两者擅长不同信号：
-
-| 方法 | 擅长 | 可能失败 |
-|---|---|---|
-| BM25 | 精确列名、缩写、稀有专业词 | 同义词、改写表达 |
-| 向量检索 | 意图与同义表达 | 专有 ID、精确术语 |
-
-因此混合检索会先分别召回候选，再融合排序。
-
-### 7.3 RRF：怎样融合两份排名
-
-RRF（Reciprocal Rank Fusion，倒数排名融合）不直接比较 BM25 分数和向量相似度，因为两者量纲不同。它只看名次：
-
-\[
-\mathrm{RRF}(d)=\sum_{s\in\{\mathrm{BM25},\mathrm{embedding}\}}
-\frac{1}{k+\mathrm{rank}_s(d)}
-\]
-
-同一文档若在两种检索中都排前面，累计分数会更高。`k` 是平滑常数，本项目由 `rrf_k` 配置。
-
-### 7.4 重排：让更慢但更准的模型做最终裁判
-
-Cross-encoder 重排器会把“查询 + 候选文档”一起送入模型，逐对判断相关性。它通常比独立编码的向量检索更精确，但更慢，所以只处理已经召回的少量候选。
-
-在 `retrieval.py` 中，流程可概括为：
-
-```text
-BM25 召回 ─┐
-           ├→ RRF 融合 → （可选）Cross-encoder 重排 → top_k
-向量召回 ─┘
-```
+`build_heuristic_plan()` / `build_fallback_plan()` 用文件名、列名关键词猜计划（如 NRM 找 Revenue/Demand/Inventory）。  
+目的：`dry-run` 和 `never_abort` 时仍能产出可评分程序。日志里的 `plan_fallback` 标明这是系统兜底，不是模型真做对了。
 
 ---
 
-## 8. 把不可靠的文本变成可靠输入：JSON、校验与重试
+## 6. Agentic RAG：检索的是「结构范例」，不是答案数值
 
-LLM 输出经常有三类问题：多说解释文字、列名拼错、JSON 格式错误。SDC 不把这些输出直接执行，而是把它们当作待验证的数据。
+### 6.1 为什么要 Generate-then-Retrieve
 
-### 8.1 JSON Schema 是什么
+传统 `legacy_bm25` 用原题面 Query 检索。运筹题表面措辞差异大（Amazon vs Walmart），但**结构**可能相同（都是 demand/supply/cost 三表 TP）。
 
-JSON Schema 相当于 JSON 的“类型定义”。例如要求 `bindings` 必须存在，且每个绑定都要有 `file_index` 和 `column`。
+Agentic 模式先让 LLM 写一个**允许不完美**的草稿 plan，再把草稿压成结构查询去检索「长得像」的 Train 范例，最后 Refine。这是 Generate-then-Retrieve。
 
-项目的 `DATA_PLAN_SCHEMA` 定义在 `templates.py`，`validate_json_schema()` 检查结构是否合格。
+### 6.2 Draft 长什么样、检索 query 如何拼
 
-### 8.2 语义校验比格式校验更重要
-
-即使 JSON 语法正确，下面的输出仍然有问题：
+Draft 与最终 plan 同 schema，还可带：
 
 ```json
-{"bindings": {"profit": {"file_index": 0, "column": "Revenuee"}}}
+"model_sketch": {
+  "sense": "minimize",
+  "variables": "x[i,j] continuous",
+  "constraints_brief": ["demand_ge", "supply_le"]
+}
 ```
 
-`Revenuee` 不存在。`pipeline.verify_data_plan()` 会用真实 Schema 检查列名，并在有过滤条件时读取 CSV 确认过滤后不是空表。
-
-### 8.3 失败后怎样处理
-
-校验失败不会立刻结束：
+`build_retrieval_query()` 拼出的字符串形如：
 
 ```text
-LLM 输出 → 校验失败
-        → 把 “列 Revenuee 不存在” 放进下一轮提示
-        → 再生成一次
+Problem type: TP
+Query: Amazon operates multiple distribution centers ...（截断到 query_char_limit，默认 300）
+Bindings: demand:demand, supply:supply_capacity, cost:C1
+Tables: demand, supply, cost
+Constraints: demand_ge, supply_le
+Sense: minimize
+Variables: x[i,j] continuous
 ```
 
-达到重试上限仍失败时，状态是 `plan_invalid`。这比“悄悄猜一个列名继续运行”更诚实，也更便于统计失败原因。
+注意：这里仍然**没有**完整 CSV 数值。
 
----
+### 6.3 语料文档怎么建
 
-## 9. Jinja2：为什么代码生成要用模板
+Train 每一行变成一篇检索文档（`corpus_text_from_row`）：
 
-### 9.1 模板和字符串拼接的区别
-
-Jinja2 是 Python 常用模板引擎。它把**稳定的程序骨架**与**每题不同的参数**分开。
-
-模板片段：
-
-```jinja2
-df = pd.read_csv(_p("{{ path }}"))
-profit = df["{{ profit_column }}"].to_numpy()
+```text
+Query + Problem Type + Dataset_address 前 200 字符 + Label-model 前 500 字符
 ```
 
-渲染后：
+metadata 另存 `instance_id`、`problem_type`、题面摘要、以及从 `Label-model` 抽出的 `data_plan_example`（给 Refine 看的结构范例）。
+
+硬规则：
+
+- 永远排除当前 `instance_id`（防自检索）；
+- Val/Test **永不入语料**；
+- 默认按题型过滤；`sdc_oracle` 关闭过滤以测「无题型路由」上界。
+
+### 6.4 BM25：稀疏词频检索
+
+实现是自研 `BM25Index`（无 Elasticsearch）。分词：英文/数字/下划线/中文：
 
 ```python
-df = pd.read_csv(_p("products.csv"))
-profit = df["Profit"].to_numpy()
+re.findall(r"[a-zA-Z0-9_\u4e00-\u9fff]+", text.lower())
 ```
 
-### 9.2 为什么这适合优化建模
-
-许多优化题的骨架高度重复：变量、目标、约束循环、`m.optimize()` 的写法相似；真正变化的是 CSV 路径、列名、过滤条件和少量题型结构。
-
-模板的好处：
-
-- 数字仍从 CSV 读取，不由 LLM 复制；
-- Gurobi 的固定样板不用每题重写；
-- 可以审查每一种题型生成什么代码；
-- LLM 只要输出较小、较稳定的结构化 JSON。
-
-`templates.render_code()` 会按题型选择 NRM、运输（TP）、分配（AP）、选址（FLP）等模板。
-
----
-
-## 10. 自进化：GEPA 风格 Prompt 搜索
-
-### 10.1 为什么要“进化” Prompt
-
-Prompt 不只是几句说明，它会影响分类、列绑定和模型结构。手工调 Prompt 往往靠感觉；进化方法则把 Prompt 当作可以搜索的候选解。
-
-注意：**Val 集**用于选择 Prompt，**Test 集**只留给最后报告。否则你会不断根据 Test 成绩改 Prompt，最终得到虚高结果。
-
-### 10.2 GEPA 风格是什么意思
-
-GEPA 是一类面向提示词的进化式搜索思想。一个“个体”包含：
+打分（标准 BM25）：
 
 ```text
-PromptIndividual =
-  prompts：分类器、Planner、Modeler 等提示词
-  rag_params：检索条数、BM25 参数、是否重排等
-  fitness：在验证集上的成绩
+score(q,d) = Σ_t IDF(t) · f(t,d)·(k1+1) / [f(t,d) + k1·(1-b + b·|d|/avgdl)]
 ```
 
-本项目不是完整 DSPy GEPA：`mutate_prompt()` 从预设 hint 池挑选一条并追加到对应 prompt。它是轻量、可复现的“变异”，而不是另调一个 LLM 去反思并重写提示词。
-
-### 10.3 如何选择父代
-
-只比较平均分会丢掉“某些题型特别强”的候选。`coverage_pareto_select()` 使用 Pareto 支配：
-
-- 若 A 在每题都不差于 B，且至少一题更好，则 A 支配 B；
-- 从没有被其他候选支配的前沿中抽父代。
-
-这保留了不同题型上的多样性。
-
-### 10.4 Fitness 如何得到真实目标分
-
-每个候选会在 Val（或先在小批量 Val）上跑完整流水线，并真正启动 Gurobi。目标分判定与正式评分相同：
-
-\[
-\frac{|\hat{y}-y|}{\max(1,|y|)}\le10^{-4}
-\]
-
-其中 \(\hat{y}\) 是生成代码求出的目标值，\(y\) 是数据集标准答案。默认 fitness 是：
-
-\[
-0.70\cdot\mathrm{objective\ accuracy}
-+0.15\cdot\mathrm{classification\ accuracy}
-+0.10\cdot\mathrm{plan\ valid\ rate}
-+0.05\cdot\mathrm{cost\ term}
-\]
-
-实现位于 `evolve.evaluate_individual()`；真实求解封装在 `scoring.score_generated_code()`。`--dry-run` 不运行 Gurobi，也不会把“代码生成成功”冒充为目标正确。
-
----
-
-## 11. 超参搜索：从 TPE 思想到 GP-EI 贝叶斯优化
-
-### 11.1 先区分：什么是超参数
-
-超参数不是模型从数据里自动学出的值，而是运行前由我们选择的配置。例如：
-
-- `top_k`：给 LLM 几条检索范例；
-- `bm25_k1`、`bm25_b`：BM25 的行为；
-- `rrf_k`：融合排名时的平滑量；
-- 是否启用重排器。
-
-穷举所有组合很贵，因为每个组合都要跑 LLM 和 Gurobi。
-
-### 11.2 TPE 是什么，为什么常被提起
-
-TPE（Tree-structured Parzen Estimator）是常见的贝叶斯优化算法，Optuna 默认采样器就使用它。它把历史试验分成“表现好”和“表现差”两组，分别估计参数密度：
-
-\[
-l(x)=p(x\mid\mathrm{good}),\qquad g(x)=p(x\mid\mathrm{bad})
-\]
-
-再偏向选择 \(l(x)/g(x)\) 大的地方。直觉是：“哪些参数区域更像成功试验、又不像失败试验？”
-
-### 11.3 本项目现在实际使用什么
-
-本项目当前**不使用 TPE**，而是使用 GP-EI：
-
-- **GP（Gaussian Process，高斯过程）**：用少量已试验的“参数 → fitness”观测，预测未试参数的平均表现与不确定性；
-- **RBF 核**：认为参数相近的配置往往表现相近；
-- **EI（Expected Improvement，期望提升）**：优先尝试既可能超过当前最佳、又仍不确定的地方。
-
-RBF 核写作：
-
-\[
-k(x,x')=\sigma^2\exp\left(-\frac{\lVert x-x'\rVert^2}{2\ell^2}\right)
-\]
-
-\(\ell\)（lengthscale）越大，算法越相信“较远的参数也相似”；越小则更强调局部差异。
-
-### 11.4 EI 如何平衡探索与利用
-
-GP 给每个候选参数预测均值 \(\mu(x)\) 和标准差 \(\sigma(x)\)：
-
-- 均值高：值得**利用**；
-- 标准差高：值得**探索**，因为还不了解它；
-- EI 把两者合成一个分数。
-
-\[
-\mathrm{EI}(x)=(\mu-f^\star-\xi)\Phi(z)+\sigma\phi(z)
-\]
-
-冷启动阶段没有足够历史试验，因此前 4 次随机采样；之后才拟合 GP 并最大化 EI。
-
-代码入口：`bo.rbf_kernel()`、`bo.gp_posterior()`、`bo.expected_improvement()` 和 `bo.gp_ei_suggest()`。
-
----
-
-## 12. 实验如何避免自欺欺人：切分、评分与报告
-
-这一节只建立必要的实验概念；命令与文件清单请查 [`QUICKSTART.md`](../QUICKSTART.md) 和 [`GUIDE.md`](GUIDE.md)。
-
-### 12.1 Train / Val / Test 分别干什么
-
-| 集合 | 在本项目中的用途 | 能否参与最终 Test 成绩选择 |
+| 符号 | 含义 | 默认 |
 |---|---|---|
-| Train | 建立检索语料 | 否 |
-| Val | 进化 Prompt、搜索超参数 | 否 |
-| Test | 最终一次对外报告 | 不应反向参与选择 |
+| `k1` | 词频饱和：越大越重视重复出现 | 1.2 |
+| `b` | 文档长度归一：越大越惩罚长文档 | 0.75 |
+| `IDF` | 稀有词权重大 | 由语料 df 估计 |
 
-默认 `external_plus_lsor` 切分中，IndustryOR 100 题和 OR-Space Build 100 题全部进入 Train，作为检索语料；Val/Test 只包含 Large-Scale-OR 的 31/51 题。Large-Scale-OR 在数据目录粒度分组切分，因此同一个数据目录不会跨集合，避免模型通过相同 CSV 的不同题面“记住答案”。
+**原理**：BM25 擅长关键词重合（列名、`transportation`、`demand`）。对同义改写较弱，所以后面要接向量检索。
 
-### 12.2 什么算答对
+### 6.5 向量检索与 IndexFlatIP
 
-评分器执行生成代码，读取 Gurobi 的 `ObjVal`，再与标准目标值比较相对误差。`correct_optimal=1` 表示目标值一致；它不自动保证每一条数学约束都在语义上正确。
+Embedding 模型：`sentence-transformers/all-MiniLM-L6-v2`。  
+编码时 `normalize_embeddings=True`，即每个向量做 **L2 归一化**：‖v‖₂ = 1。
 
-正式命令 `score` 会使用独立子进程执行代码和墙钟超时，防止错误代码卡死主进程。随后 `report` 汇总各实验的准确率、题型拆分和检索指标。
+对已归一化向量：
 
----
+```text
+余弦相似度 cos(q, d) = q·d / (‖q‖‖d‖) = q·d
+```
 
-## 13. 建议的源码阅读路线
+因此「最大内积」≡「最大余弦」。FAISS 的：
 
-按下面顺序，每次只跟一条数据流：
+```text
+IndexFlatIP(dim)
+```
 
-1. 运行 `python sdc/run.py dry-run --limit 1`，观察一题的日志；
-2. 阅读 `pipeline.run_sdc_pipeline()`，对照第 4 节链路；
-3. 阅读 `extract_schema()`、`plan_data()`、`verify_data_plan()`；
-4. 在 `templates.py` 选一个 NRM 模板，理解 JSON 如何变成 Gurobi；
-5. 阅读 `pipeline.BM25Index` 与 `retrieval.build_hybrid_retriever()`；
-6. 最后阅读 `evolve.run_evolution()` 和 `bo.gp_ei_suggest()`。
+含义拆开讲：
 
----
-
-## 14. 术语表与常见误解
-
-| 术语 | 一句话解释 |
+| 片段 | 意思 |
 |---|---|
-| Schema | CSV 的列名、类型、行数等结构摘要，不是整张表 |
-| RAG | 先检索参考资料，再让 LLM 回答 |
-| BM25 | 基于关键词频率、稀有度和文本长度的经典检索算法 |
-| Embedding | 用向量表示文本语义 |
-| RRF | 用“排名”而不是原始分数融合不同检索器 |
-| Re-rank | 对少量候选逐对精排 |
-| Jinja2 | 将固定代码骨架与题目参数组合成最终文本的模板引擎 |
-| GEPA 风格 | 用候选、变异、验证分数来搜索 Prompt 的进化式方法 |
-| TPE | 用好/坏试验的密度比做贝叶斯优化的方法；本项目当前未使用 |
-| GP-EI | 用高斯过程预测表现，并用期望提升选择下一组超参 |
+| `Index` | FAISS 索引对象 |
+| `Flat` | 暴力精确搜索，不建 IVF/HNSW 近似结构；语料只有几十篇 Train，精确即可 |
+| `IP` | Inner Product，按内积最大返回邻居 |
 
-**常见误解**
+流程：
 
-1. “RAG 就是在当前 CSV 里抽几行。”不是；这里检索的是 Train 中的结构范例。
-2. “LLM 直接得到最终数值答案。”不是；最终数值由 Gurobi 对完整 CSV 求解。
-3. “进化在 Test 上挑最高分。”不是；选择只发生在 Val，Test 用于最终评估。
-4. “`correct_optimal` 等于数学模型完全正确。”不一定；它只说明目标值在容差内匹配。
+1. 把全部 Train 向量 `index.add(vectors)`；
+2. 查询时编码 query → `index.search(q, fetch)` 得到 `(scores, idxs)`；
+3. 再按题型过滤、排除当前 id，取前 `recall_k`。
+
+若 FAISS 不可用：直接 `scores = corpus_matrix @ q`（矩阵乘），再排序——数学等价，只是没有 C++ 加速。  
+向量按「语料内容 hash + 模型名」缓存到 `.cache/sdc-or/`，避免每次重算。
+
+### 6.6 RRF：如何融合两套排序
+
+BM25 分数与余弦分数量纲不同，不能直接相加。**Reciprocal Rank Fusion** 只看名次：
+
+```text
+RRF(d) = Σ_{source ∈ {bm25, emb}}  1 / (rrf_k + rank_source(d))
+```
+
+- `rank` 从 1 开始；
+- `rrf_k` 默认 60：平滑常数，避免 rank=1 过度主导；
+- 某文档只出现在一个列表里，仍可得分。
+
+例：文档 A 在 BM25 第 1、向量第 5；B 在 BM25 第 3、向量第 2（`rrf_k=60`）：
+
+```text
+RRF(A) = 1/61 + 1/65 ≈ 0.0318
+RRF(B) = 1/63 + 1/62 ≈ 0.0320  → B 略胜
+```
+
+### 6.7 CrossEncoder 重排
+
+`agentic_hybrid_rerank` 在 RRF 候选（最多 `recall_k`）上再跑 `cross-encoder/ms-marco-MiniLM-L-6-v2`。
+
+与 bi-encoder（先各自编码再点积）不同，**CrossEncoder 把 (query, doc) 拼成一对送进 Transformer**，直接输出相关性标量。更准、更贵，所以只对短名单重排。
+
+每个候选被拼成短文档：
+
+```text
+problem_type + query前200字 + data_plan_example JSON 前300字
+```
+
+取最终 `top_k`（默认 2）交给 Refine。
+
+### 6.8 四种 RAG mode 对照
+
+| mode | 查询从哪来 | 排序栈 |
+|---|---|---|
+| `legacy_bm25` | 原题面 | BM25 |
+| `agentic_bm25` | Draft 结构 query | BM25 |
+| `agentic_hybrid` | Draft 结构 query | BM25 + Emb + RRF |
+| `agentic_hybrid_rerank` | Draft 结构 query | Hybrid + CrossEncoder |
+
+任何阶段失败都会降级（无向量→只用 BM25；无重排→保留 RRF 顺序），并写入 `retrieval_degradations`。
+
+### 6.9 Refine：范例是顾问，不是老师
+
+Refine 的 prompt 明确：
+
+- **Query + Schema 权威**；
+- Draft 可能错；
+- 检索到的例子只是结构参考——**禁止抄当前 schema 不存在的列名**。
+
+通过验证的 plan 才进入 Modeler。
+
+---
+
+## 7. model_ir：闭集约束配方如何变成 Gurobi
+
+### 7.1 为什么不用自由文本约束
+
+若允许 LLM 输出任意 `expr` 或任意 Python，会有：
+
+- 注入风险（任意代码）；
+- 不可验证（列是否存在、公式是否合法）；
+- 难消融（不知道错在绑定还是约束）。
+
+因此生产路径要求 `model_ir.constraints[].recipe` ∈ 闭集：
+
+| recipe | 数学含义 | 典型题型 |
+|---|---|---|
+| `per_index_ub` | `x[i] ≤ u[i]` | NRM inventory/demand |
+| `weighted_sum_le` | `Σ w[i]x[i] ≤ L` | RA 资源 |
+| `sum_le` | `Σ x[i] ≤ L` | 总量上界 |
+| `transport_demand_ge` | `Σᵢ x[i,j] ≥ d[j]` | TP |
+| `transport_supply_le` | `Σⱼ x[i,j] ≤ s[i]` | TP |
+| `assign_row_le` | `Σⱼ x[i,j] ≤ 1` | AP |
+| `assign_col_eq` | `Σᵢ x[i,j] = 1` | AP |
+| `facility_demand_ge` | `Σᵢ x[i,j] ≥ d[j]` | FLP |
+| `facility_link` | `x[i,j] ≤ d[j]·y[i]` | FLP |
+
+### 7.2 NRM 默认 IR 示例
+
+```json
+{
+  "sense": "maximize",
+  "variables": [{"name": "x", "vtype": "INTEGER", "lb": 0}],
+  "objective": {"coeff_binding": "obj_coeff"},
+  "constraints": [
+    {"recipe": "per_index_ub", "ub_binding": "inventory_ub"},
+    {"recipe": "per_index_ub", "ub_binding": "demand_ub"}
+  ]
+}
+```
+
+渲染时：从 `data_plan.bindings["obj_coeff"]` 找到 `Revenue` 列，读 CSV，构造 `m.setObjective(...)`；两个 `per_index_ub` 分别变成库存上界与需求上界约束。  
+`verify_model_ir()` 检查 sense、变量非空、recipe 名合法、以及所有 `*_binding` 都能在 plan 里解析。
+
+### 7.3 金标 `expr` 与运行时 `recipe` 的关系
+
+基准 `Label-model.model_spec` 常写：
+
+```json
+{"expr": "x[i] <= inventory_ub[i]"}
+```
+
+`normalize_model_ir()` 会把可识别模式映射成 recipe；映射不了的自由文本**不会被执行**。标准题族若 IR 无效，回退到该族 `default_model_ir()`——这是 fail-closed。
+
+### 7.4 Others 的「尽力编译」
+
+Others 没有稳定模板。系统根据已有 binding 拼约束：有 `capacity`/`demand_ub` → `per_index_ub`；有 `weight`+`limit` → `weighted_sum_le`。  
+这覆盖不了任意 OR 问题（例如真实 workforce scheduling 的滚动班次覆盖），所以 Others 准确率通常更低——这是能力边界，不是 bug 隐瞒。
+
+---
+
+## 8. 评分：什么叫「做对了」
+
+隔离子进程执行生成代码，解析 `Optimal objective: {ObjVal}`，与真值比较：
+
+```text
+|ObjVal - Label-objective|  ≤  tolerance × max(1, |Label-objective|)
+```
+
+默认 `tolerance = 1e-4`。  
+例：真值 `172752.8246`，允许绝对误差约 `17.27`。
+
+**重要局限**：目标值吻合 ≠ 约束语义完全正确。不同可行域可能偶然得到相同最优值。分析错误时要同时看 `verifier_errors`、`ir_errors`、生成代码与 `stage_fallbacks`。
+
+---
+
+## 9. 实验矩阵：每条实验在隔离什么变量
+
+不必背文件名；理解「关掉/打开哪一层」即可：
+
+| 实验 | 分类 | 题型 | RAG | Plan/IR |
+|---|---|---|---|---|
+| `bare_codegen` | 无 | — | 无 | LLM 直接写完整 Python |
+| `sdc_oracle` | 无 | 强制 Others | 全 Train | 分离 |
+| `sdc_typed_oracle` | 无 | gold | 按型 | 分离 |
+| `sdc_typed_oracle_joint` | 无 | gold | 按型 | 一次联合输出 plan+IR |
+| `sdc_full` | 有 | 预测 | 按型 | 分离（主结果） |
+| `sdc_full_joint` | 有 | 预测 | 按型 | 联合 |
+| `sdc_evolved` | 有 | 预测 | **加载 evolve 产物** | 分离 |
+| `codegen_legacy` / `codegen_ir` | 无 | gold | 按型 | 硬模板 vs recipe IR 消融 |
+
+常用命令：
+
+```bash
+python sdc/run.py run --experiment sdc_full --split test
+python sdc/run.py score
+python sdc/run.py report
+```
+
+---
+
+## 10. Evolve：hint 到底是什么、怎么写进 prompt
+
+Evolve **从不碰 Test**。它只用 Train 建语料、在 Val 上选配置，产物给 `sdc_evolved`。
+
+### 10.1 两阶段搜索
+
+```text
+① Prompt 阶段（最多 max_children=12）
+   baseline → 反复：选父代 → 选模块 → 追加一条 hint → 在 Val 上评测
+   → 按 Obj* 取当前优胜者
+
+② RAG 阶段（最多 max_bo_trials=30）
+   固定优胜者的 prompts
+   → GP-EI 提议一组 RAG 超参 → 再在 Val 上完整评测
+   → 仅当 Obj* 严格更好才替换 winner
+
+③ 写出 best_prompts.json（prompts + rag_params）
+```
+
+### 10.2 个体怎么评：四个 0/1 → 题型几何平均
+
+对 Val 每一题跑完整 SDC，再打四个二值分：
+
+| 指标 | =1 的条件 |
+|---|---|
+| `cls` | 预测题型（归一化后）= gold |
+| `plan` | data_plan 验证通过且非 invalid |
+| `ir` | model_ir 验证通过 |
+| `obj` | Gurobi 目标值过容差 |
+
+先按题型算平均率（如 NRM 的 obj 正确率），再对各题型的率做**平滑几何平均**：
+
+```text
+star = exp( mean( log(max(rate,0) + ε) ) ) - ε ,   ε=1e-6
+```
+
+为什么用几何平均而不是算术平均？  
+几何平均对「某一题型崩盘」更敏感：若 FLP 的 obj 率接近 0，Obj* 会被拉得很低，避免「多数简单题型刷高平均、困难题型被掩盖」。  
+业务 fitness 固定为 **Obj***；Cls*/Plan*/Ir* 用于诊断与选择，不直接当最终 fitness。
+
+### 10.3 父代选择：三维 Pareto，不是只看 Obj*
+
+候选目标向量 `(Cls*, Plan*, Obj*)`。  
+个体 A **支配** B：三维都不差，且至少一维更好。  
+父代从**非支配前沿**均匀随机抽——保留「分类很强但目标一般」等多样性，避免过早收敛到单一 Obj* 尖峰。
+
+### 10.4 改哪个模块：bottleneck_sample
+
+默认不是均匀乱改，而是给短板更高权重：
+
+```text
+P(改 classifier)          ∝ max(0.05, 1 - Cls*)
+P(改 planner/draft/refine) ∝ max(0.05, 1 - Plan*)
+P(改 modeler)             ∝ max(0.05, 1 - Obj*)
+```
+
+Draft/Refine 模块仅在 `agentic_*` RAG mode 下可选（非 agentic 没有这两段 prompt）。
+
+### 10.5 Hint 库：真实写法与追加方式
+
+Hint **不是**让另一个 LLM 重写整段 prompt。库在 `sdc/evolution_hints.yaml`，每条形如：
+
+```yaml
+- id: planner.columns_exist_v1
+  module: data_planner          # 接到哪段 system prompt
+  text: |
+    Double-check column names against schema before answering; never invent columns.
+  tags: [schema, verifier]
+  compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+```
+
+更多真实例子：
+
+| id | 追加到 | 文本在说什么 |
+|---|---|---|
+| `classifier.no_explanation_v1` | classifier | 只回一行类型，不要解释 |
+| `classifier.tp_keywords_v1` | classifier | 同时出现 supply/demand/transport cost → 标 TP |
+| `draft.retrieval_oriented_v1` | data_planner_draft | 草稿为检索服务，不追求最终正确 |
+| `refine.fix_verifier_v1` | data_planner_refine | 优先修上次 verifier 报错 |
+| `modeler.recipes_only_v1` | modeler | 只能选闭集 recipe，禁止自由 expr |
+| `modeler.nrm_dual_ub_v1` | modeler | NRM 必须有 inventory 与 demand 两个 `per_index_ub` |
+
+变异函数字面意思就是**字符串追加**：
+
+```python
+def mutate_prompt_with_hint(text, hint):
+    addition = hint["text"].strip()
+    if addition in text:
+        return text
+    return text.rstrip() + "\n" + addition
+```
+
+**具体前后对比**（classifier 基线 + 一条 hint）：
+
+基线 prompt（节选）：
+
+```text
+You classify operations-research benchmark instances.
+...
+Reply with a single line: the exact type string, no explanation.
+```
+
+若抽中 `classifier.tp_keywords_v1`，子代变成：
+
+```text
+You classify operations-research benchmark instances.
+...
+Reply with a single line: the exact type string, no explanation.
+If the query mentions supply capacity, customer demand, and transportation cost together, label TP.
+```
+
+规则：
+
+- 一次变异只追加**一条**尚未用过的 hint（`used_hint_ids` 去重）；
+- hint 必须 `compatible_modes` 包含当前 RAG mode；
+- 不删除、不改写原文——保证可归因：child 相对 parent 的唯一文本差就是那一行。
+
+每个 child 记录：`parent_version`、`hint_id`、`mutated_module`、各项 star、相对 parent 的 Δ，以及该模块主指标的 `delta_primary`（classifier→Cls*，planner*→Plan*，modeler→Obj*）。这就是 attribution。
+
+### 10.6 第二阶段：RBF 高斯过程 + Expected Improvement
+
+Prompt 定住后，只搜 RAG 超参。搜索空间包括：
+
+| 参数 | 范围 | 直觉 |
+|---|---|---|
+| `top_k` | 1–5 | 最终给 Refine 几个范例 |
+| `recall_k` | 10/15/20/30 | 召回短名单长度 |
+| `rrf_k` | 30/60/90 | RRF 平滑 |
+| `bm25_k1` / `bm25_b` | 连续 | BM25 词频/长度行为 |
+| `mode` | 四种 RAG | 整条检索栈 |
+| `query_char_limit` | 150/300/450 | Draft query 里题面截断 |
+| `rerank.enabled` | bool | 是否 CrossEncoder |
+| `planner_retries` | 1–3 | Refine 重试次数 |
+
+离散/连续维先映射到单位超立方体 `[0,1]^d`。用**零均值 GP + RBF 核**：
+
+```text
+k(x,x') = σ² exp( -‖x-x'‖² / (2ℓ²) )
+```
+
+默认 `ℓ=0.35`，`σ²=1`，观测噪声 `1e-4`。  
+后验均值 μ、标准差 σ 用 Cholesky 解线性系；失败则伪逆。
+
+采集函数 **Expected Improvement**（最大化）：
+
+```text
+z  = (μ - best - ξ) / σ
+EI = (μ - best - ξ) Φ(z) + σ φ(z)
+```
+
+- `best`：目前最好的 Obj*；
+- `ξ=0.01`：要求「值得一点提升」才探索；
+- `Φ/φ`：标准正态 CDF/PDF。
+
+前 4 次 trial 随机（并偏向当前 base mode）；之后在 64 个随机候选 + 最优点附近抖动点上最大化 EI。  
+每次 trial 都要在**完整 Val** 上重跑——贵，但避免用代理指标选参。只有 Obj* **严格更大**才换 winner。
+
+---
+
+## 11. 把整条链路串成一个具体走位（TP 题）
+
+以第 2.1 节 Amazon TP 为例，默认 `sdc_full` + `agentic_hybrid_rerank`：
+
+1. **Schema**：三文件 → File0 demand 列 `customer,demand`；File1 supply；File2 宽表矩阵列 `C1..C18`。
+2. **分类**：LLM（可加 BM25 范例）应输出 `TP`。
+3. **Draft**：可能产出接近金标的 tables/bindings，哪怕 cost 列绑错也没关系——它主要用于检索。
+4. **检索 query**：`Problem type: TP` + Bindings/Tables/Constraints...
+5. **检索**：在 Train 的其他 TP 上 BM25+向量 → RRF → 重排，拿到 2 个 `data_plan_example`。
+6. **Refine**：以本题目 Schema 为准修正列名（注意 supply 表常见 `Unnamed: 0` 这种 pandas 读入的无名索引列）。
+7. **Modeler**：`sense=minimize`，变量 `x[i,j]` CONTINUOUS，`transport_demand_ge` + `transport_supply_le`。
+8. **渲染/求解**：代码 `read_csv` 三表，建模型，打印 ObjVal；与 `172752.8246` 比容差。
+
+若某步失败：验证反馈重试 → 题族默认 IR → 最终 stub；全程在 `instances.jsonl` 留痕。
+
+---
+
+## 12. 设计原则（读完后应能复述）
+
+1. **结构与数值分离**：LLM 从不可靠地抄大表；程序读 CSV。
+2. **契约可验证**：plan/IR 先过 verifier，再 codegen。
+3. **约束闭集**：recipe 可枚举、可测试、可 fail-closed。
+4. **检索结构而非措辞**：Agentic draft 把「长得像的模型」找出来。
+5. **混合检索**：稀疏（BM25）抓关键词，稠密（MiniLM+IP）抓同义，RRF 融秩，CrossEncoder 精排。
+6. **进化不碰 Test**：Val 上选 prompt/超参；hint 追加式可归因；RAG 用 GP-EI 省试验次数。
+7. **可观测回退**：`never_abort` 保证批跑，但 fallback ≠ 模型成功。
+
+---
+
+## 13. 动手最小路径
+
+```bash
+pip install -r requirements.txt
+export DEEPSEEK_API_KEY=sk-...
+python -m pytest sdc/tests -q
+python sdc/run.py dry-run --limit 3          # mock LLM，看流水线产物
+python sdc/run.py run --experiment sdc_full --split test --limit 2
+python sdc/run.py score
+# 进化（只动 Val）
+python sdc/run.py evolve --workers 4
+python sdc/run.py run --experiment sdc_evolved --split test
+```
+
+读日志时优先看：`predicted_type`、`verifier_errors`、`ir_errors`、`retrieval_degradations`、`stage_fallbacks`、`scored.csv` 的 ObjVal——用它们区分「模型做对了」「校验过了」「系统兜底继续跑」。
+
+---
+
+## 14. 常见概念速查
+
+| 术语 | 一句话 |
+|---|---|
+| Schema | CSV 的列/类型/行数/head(3)，进 prompt |
+| data_plan | 表角色 + 列绑定契约 |
+| model_ir | sense/变量/闭集 recipe，可渲染 |
+| recipe | 预定义约束模板名，不是自由公式 |
+| BM25 | 词频型稀疏检索 |
+| L2 归一化 + IndexFlatIP | 用精确内积做余弦近邻 |
+| RRF | 按名次融合多路检索 |
+| CrossEncoder | (q,d) 联合打分重排 |
+| Obj* | 各题型目标正确率的几何平均 |
+| hint | 追加到某模块 system prompt 的一行指令 |
+| GP-EI | 用高斯过程代理 Obj*，选期望提升最大的超参 |

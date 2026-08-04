@@ -1,48 +1,39 @@
-# SDC-OR — 唯一用户可编辑配置
-# 只需设置 DEEPSEEK_API_KEY；base_url / model 见 model_profiles.deepseek
+# SDC-OR configuration
 
 common:
   seed: 20250101
   max_retries: 2
   retry_backoff_s: 3.0
   sleep_between_instances_s: 0.0
+  # Instance-level concurrency for run / evolve / score / rag-survey.
+  # Override with --workers or SDC_MAX_WORKERS.
+  max_workers: 8
   solver_time_limit_s: 300.0
   solver_tolerance: 1.0e-4
   budget_usd_per_run: 50.0
   out_dir: runs
   log_prompts: false
-  # Continue with schema-aware plan/codegen fallbacks instead of dropping instances.
   never_abort_stages: true
 
 paths:
   repo_root: .
-  benchmark_csv: Test_Dataset/combined-benchmark.csv
-  industryor_csv: Test_Dataset/IndustryOR/IndustryOR-100.csv
-  orspace_build_csv: Test_Dataset/OR-Space/OR-Space-Build-100.csv
-  large_scale_csv: Test_Dataset/Large-scale-or/Large-scale-or-101.csv
+  benchmark_csv: Test_Dataset/Large-scale-or/Large-scale-or-101.csv
   splits_file: sdc/splits.json
   evolution_dir: evolution
   reports_dir: reports
 
+codegen:
+  mode: ir_recipes
+
 split:
-  # external_plus_lsor | legacy_lsor_only
-  mode: external_plus_lsor
   train_ratio: 0.6
-  val_ratio: 0.2
-  test_ratio: 0.2
+  val_ratio: 0.1
+  test_ratio: 0.3
   seed: 20250101
   stratify_column: Problem Type
-  # Large-Scale-OR internal ratios when mode=external_plus_lsor
-  lsor_train_ratio: 0.2
-  lsor_val_ratio: 0.3
-  lsor_test_ratio: 0.5
-  industryor_all_in_train: true
-  orspace_build_all_in_train: true
 
 rag:
-  # legacy_bm25 | agentic_bm25 | agentic_hybrid | agentic_hybrid_rerank
-  mode: legacy_bm25
-  backend: bm25
+  mode: agentic_hybrid_rerank
   top_k: 2
   recall_k: 20
   rrf_k: 60
@@ -64,25 +55,26 @@ rag:
 
 evolution:
   max_children: 12
-  val_minibatch_size: 8
-  # GP-RBF + EI trials after GEPA children
   max_bo_trials: 30
-  # Per-instance Gurobi wall clock during evolution fitness (shorter than full runs)
   solver_time_limit_s: 120.0
-  # false only for offline dry-run; production evolve uses real ObjVal matching
   score_with_gurobi: true
+  geom_epsilon: 1.0e-6
+  selection_policy: bottleneck_sample
+  hint_library: evolution_hints.yaml
+  skip_incompatible_module_hints: true
+  require_component_metrics: true
   modules:
     - classifier
     - data_planner
     - data_planner_draft
     - data_planner_refine
     - modeler
-  fitness_weights:
-    objective_accuracy: 0.70
-    classification_accuracy: 0.15
-    plan_valid_rate: 0.10
-    cost_saving: 0.05
-
+  primary_metrics:
+    classifier: cls_acc
+    data_planner: plan_valid
+    data_planner_draft: plan_valid
+    data_planner_refine: plan_valid
+    modeler: obj_acc
 experiments:
   bare_codegen:
     description: "单次 LLM：Query + schema → 完整 Gurobi 代码（无 SDC 流水线）"
@@ -90,24 +82,76 @@ experiments:
     use_rag: false
     use_evolved: false
     oracle_type: false
+    no_type_routing: false
+    joint_plan_model: false
   sdc_oracle:
-    description: "表内 Problem Type 路由 + SDC + RAG（隔离 LLM 分类噪声）"
+    description: "无分类、无 Type 路由；RAG 全 train；Others 通用 Codegen"
+    use_classification: false
+    use_rag: true
+    use_evolved: false
+    oracle_type: false
+    no_type_routing: true
+    joint_plan_model: false
+    rag_overrides:
+      filter_by_type: false
+  sdc_typed_oracle:
+    description: "表内 Problem Type 路由 + SDC + RAG（原 oracle 上界对照）"
     use_classification: false
     use_rag: true
     use_evolved: false
     oracle_type: true
+    no_type_routing: false
+    joint_plan_model: false
+  sdc_typed_oracle_joint:
+    description: "Typed oracle + 单次联合 plan+model_ir"
+    use_classification: false
+    use_rag: true
+    use_evolved: false
+    oracle_type: true
+    no_type_routing: false
+    joint_plan_model: true
   sdc_full:
     description: "BM25 分类 + 完整 SDC + RAG（端到端）"
     use_classification: true
     use_rag: true
     use_evolved: false
     oracle_type: false
+    no_type_routing: false
+    joint_plan_model: false
+  sdc_full_joint:
+    description: "Full 分类 + 联合 plan+model_ir（附录）"
+    use_classification: true
+    use_rag: true
+    use_evolved: false
+    oracle_type: false
+    no_type_routing: false
+    joint_plan_model: true
   sdc_evolved:
     description: "sdc_full + Val 上进化后的 prompts / RAG 参数"
     use_classification: true
     use_rag: true
     use_evolved: true
     oracle_type: false
+    no_type_routing: false
+    joint_plan_model: false
+  codegen_legacy:
+    description: "Typed oracle + legacy hard templates（IR 消融对照）"
+    use_classification: false
+    use_rag: true
+    use_evolved: false
+    oracle_type: true
+    no_type_routing: false
+    joint_plan_model: false
+    codegen_mode: legacy_template
+  codegen_ir:
+    description: "Typed oracle + IR recipes Codegen（IR 消融）"
+    use_classification: false
+    use_rag: true
+    use_evolved: false
+    oracle_type: true
+    no_type_routing: false
+    joint_plan_model: false
+    codegen_mode: ir_recipes
 
 model_profiles:
   deepseek:
@@ -136,6 +180,10 @@ model_profiles:
         model: deepseek-v4-flash
         temperature: 0.0
         max_tokens: 4096
+      planner_modeler_joint:
+        model: deepseek-v4-flash
+        temperature: 0.0
+        max_tokens: 8192
     pricing:
       input_per_1m: null
       output_per_1m: null
@@ -170,10 +218,27 @@ prompts:
     Use row_filter when the query mentions a product/category subset. Never invent numeric arrays.
 
   modeler: |
-    You are an optimization model specification writer.
-    Given query, validated data_plan, and optional structure examples,
-    output STRICT JSON model_spec: sense, variables, objective template, constraints.
-    Reference only binding ids from data_plan. No Python code, no numeric literals from CSV.
+    You are an optimization model_ir writer for schema-driven codegen.
+    Given query and validated data_plan, output STRICT JSON model_ir:
+      sense, variables[{name,vtype,...}], objective{coeff_binding}, constraints[{recipe,...}].
+    Allowed recipes ONLY: per_index_ub, weighted_sum_le, sum_le,
+      transport_demand_ge, transport_supply_le, assign_row_le, assign_col_eq,
+      facility_demand_ge, facility_link.
+    Reference only binding ids from data_plan. No Python code, no numeric literals from CSV,
+    no free-form constraint expr strings.
+
+  planner_modeler_joint: |
+    Output STRICT JSON with keys data_plan and model_ir in one object.
+    data_plan: problem_type, tables, bindings, optional row_filter (schema columns only).
+    model_ir: sense, variables, objective.coeff_binding, constraints with closed-set recipes only.
+    Never invent numeric arrays or free-form expr constraints.
+
+  rag_judge: |
+    You judge whether retrieved OR structure examples would help a data planner.
+    Inputs: gold type, query summary, retrieved data_plan examples (structure only, no CSV values).
+    Output STRICT JSON:
+      type_match (1-5), binding_overlap (1-5), constraint_role_match (1-5),
+      would_help_plan (boolean), rationale (one short sentence).
 
   bare_codegen: |
     You are an expert Gurobi/Python optimizer.

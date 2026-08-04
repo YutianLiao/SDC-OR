@@ -33,9 +33,12 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing as mp
+import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any, List, Optional, Tuple
 
 import pandas as pd
 
@@ -246,13 +249,82 @@ def solve(code: str, time_limit: float = 120.0, workdir=None) -> dict:
         return {"ok": False, "error": "worker produced no result (crash?)"}
 
 
+def _resolve_score_workers(requested: Optional[int]) -> int:
+    if requested is not None:
+        return max(1, int(requested))
+    env = os.environ.get("SDC_MAX_WORKERS")
+    if env:
+        try:
+            return max(1, int(env))
+        except ValueError:
+            pass
+    return max(1, min(8, os.cpu_count() or 8))
+
+
+def _score_one(
+    iid: Any,
+    d: dict,
+    tol: float,
+    time_limit: float,
+) -> Tuple[dict, Optional[Tuple[Any, str]]]:
+    code = clean_code(d.get("code_output") or "")
+    gold = d.get("gold_objective")
+    gold_val = parse_gold(gold)
+    unparsed: Optional[Tuple[Any, str]] = None
+    if gold_val is None and gold not in (None, ""):
+        unparsed = (iid, str(gold)[:60].replace("\n", " "))
+
+    # Generated code addresses its data in one of two incompatible ways,
+    # and neither is wrong -- nothing in the prompt ever fixes a working
+    # directory. See solve_anywhere().
+    r = (solve_anywhere(code, time_limit, data_dir_for(d)) if code
+         else {"ok": False, "error": "no code"})
+    obj = r.get("objective")
+    correct = None
+    if gold_val is not None and obj is not None:
+        correct = int(abs(obj - gold_val) <= tol * max(1.0, abs(gold_val)))
+    elif gold_val is not None:
+        correct = 0                       # code failed => not correct
+
+    row = {
+        "dataset": d.get("dataset"),
+        "instance_id": iid,
+        "run_id": d.get("run_id"),
+        "method": d.get("method"),
+        "model_profile": d.get("model_profile"),
+        "gold_type": d.get("gold_type"),
+        "pred_type": d.get("pred_type"),
+        "size_class": d.get("size_class"),
+        "status": d.get("status"),
+        "gold_objective": gold_val,
+        "objective": obj,
+        "correct_optimal": correct,
+        "correct_formulation": "",        # human judgement, left blank
+        "solver_status": r.get("status"),
+        "n_vars": r.get("n_vars"),
+        "n_constrs": r.get("n_constrs"),
+        "n_nonzeros": r.get("n_nonzeros"),
+        "is_mip": r.get("is_mip"),
+        "solve_runtime_s": r.get("runtime_s"),
+        "solve_error": r.get("error"),
+        # which working directory the code turned out to need -- keep it
+        # visible so the retry in solve_anywhere() stays auditable
+        "workdir_used": r.get("workdir_used"),
+    }
+    return row, unparsed
+
+
 # --------------------------------------------------------------------------- #
-def score_run(run_dir: Path, tol: float, time_limit: float) -> pd.DataFrame:
+def score_run(
+    run_dir: Path,
+    tol: float,
+    time_limit: float,
+    workers: int = 1,
+) -> pd.DataFrame:
     f = run_dir / "instances.jsonl"
     if not f.exists():
         return pd.DataFrame()
 
-    rows = []
     lines = [l for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
     # A resumed run legitimately repeats an instance_id, and the later record
     # wins. But an id can also collide because two different batches were run
@@ -261,7 +333,6 @@ def score_run(run_dir: Path, tol: float, time_limit: float) -> pd.DataFrame:
     latest, seen = {}, {}
     # Ground-truth values that are present but unreadable; reported at the end
     # so an instance never leaves the accuracy denominator silently.
-    unparsed: list[tuple] = []
     for line in lines:
         d = json.loads(line)
         iid = d.get("instance_id")
@@ -274,52 +345,21 @@ def score_run(run_dir: Path, tol: float, time_limit: float) -> pd.DataFrame:
               f"{sorted(dupes)} is scored. If these were different batches, "
               f"do not use reset_index(drop=True) when slicing the test set.")
 
-    for iid, d in sorted(latest.items(), key=lambda kv: (kv[0] is None, kv[0])):
-        code = clean_code(d.get("code_output") or "")
-        gold = d.get("gold_objective")
-        gold_val = parse_gold(gold)
-        if gold_val is None and gold not in (None, ""):
-            # Present but unreadable. Say so: this instance is about to drop
-            # out of the accuracy denominator, and that should never be quiet.
-            unparsed.append((iid, str(gold)[:60].replace("\n", " ")))
+    items: List[Tuple[Any, dict]] = sorted(
+        latest.items(), key=lambda kv: (kv[0] is None, kv[0])
+    )
+    n_workers = max(1, int(workers))
+    if n_workers == 1 or len(items) <= 1:
+        scored = [_score_one(iid, d, tol, time_limit) for iid, d in items]
+    else:
+        with ThreadPoolExecutor(max_workers=min(n_workers, len(items))) as pool:
+            scored = list(pool.map(
+                lambda kv: _score_one(kv[0], kv[1], tol, time_limit),
+                items,
+            ))
 
-        # Generated code addresses its data in one of two incompatible ways,
-        # and neither is wrong -- nothing in the prompt ever fixes a working
-        # directory. See solve_anywhere().
-        r = (solve_anywhere(code, time_limit, data_dir_for(d)) if code
-             else {"ok": False, "error": "no code"})
-        obj = r.get("objective")
-        correct = None
-        if gold_val is not None and obj is not None:
-            correct = int(abs(obj - gold_val) <= tol * max(1.0, abs(gold_val)))
-        elif gold_val is not None:
-            correct = 0                       # code failed => not correct
-
-        rows.append({
-            "dataset": d.get("dataset"),
-            "instance_id": iid,
-            "run_id": d.get("run_id"),
-            "method": d.get("method"),
-            "model_profile": d.get("model_profile"),
-            "gold_type": d.get("gold_type"),
-            "pred_type": d.get("pred_type"),
-            "size_class": d.get("size_class"),
-            "status": d.get("status"),
-            "gold_objective": gold_val,
-            "objective": obj,
-            "correct_optimal": correct,
-            "correct_formulation": "",        # human judgement, left blank
-            "solver_status": r.get("status"),
-            "n_vars": r.get("n_vars"),
-            "n_constrs": r.get("n_constrs"),
-            "n_nonzeros": r.get("n_nonzeros"),
-            "is_mip": r.get("is_mip"),
-            "solve_runtime_s": r.get("runtime_s"),
-            "solve_error": r.get("error"),
-            # which working directory the code turned out to need -- keep it
-            # visible so the retry in solve_anywhere() stays auditable
-            "workdir_used": r.get("workdir_used"),
-        })
+    rows = [row for row, _ in scored]
+    unparsed = [u for _, u in scored if u is not None]
 
     if unparsed:
         print(f"  ! {run_dir.name}: {len(unparsed)} ground-truth value(s) could "
@@ -346,7 +386,11 @@ def main() -> int:
                     help="relative tolerance for the objective match")
     ap.add_argument("--time-limit", type=float, default=120.0,
                     help="seconds per instance before the solve is killed")
+    ap.add_argument("--workers", type=int, default=None,
+                    help="concurrent instance solves (each solve is process-isolated)")
     args = ap.parse_args()
+    workers = _resolve_score_workers(args.workers)
+    print(f"[score_runs] workers={workers}")
 
     dirs = [d for d in sorted(args.runs_dir.iterdir())
             if d.is_dir() and (not args.run or args.run in d.name)]
@@ -355,7 +399,7 @@ def main() -> int:
 
     all_df = []
     for d in dirs:
-        df = score_run(d, args.tol, args.time_limit)
+        df = score_run(d, args.tol, args.time_limit, workers=workers)
         if df.empty:
             continue
         all_df.append(df)

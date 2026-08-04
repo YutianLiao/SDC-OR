@@ -1,5 +1,0 @@
-Type,Manufacturing (hours/unit),Assembly (hours/unit),Inspection (hours/unit),Selling Price (Yuan/unit)
-Type A,20,5,3,650
-Type B,0,7,6,725
-Max weekly capacity,120,80,40,-
-Process cost (Yuan/hour),12,8,10,-

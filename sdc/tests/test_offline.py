@@ -425,134 +425,6 @@ def test_legacy_mode_single_planner_call():
     assert "draft_plan" not in result.extra
 
 
-def test_taxonomy_resolver_rules():
-    from pathlib import Path
-    from sdc.convert_external_or import resolve_problem_type
-
-    ptype, ev = resolve_problem_type(
-        "Ship goods from warehouses to customers to meet demand at minimum transportation cost.",
-        [Path("supply_capacity.csv"), Path("customer_demand.csv"), Path("transportation_costs.csv")],
-        columns=["supply", "demand", "cost"],
-    )
-    assert ptype == "TP"
-    assert ev
-
-    ptype, _ = resolve_problem_type(
-        "Assign each manager to exactly one project at minimum cost.",
-        [Path("manager_project_costs.csv")],
-        columns=["Manager", "Project", "Cost"],
-    )
-    assert ptype == "AP"
-
-    ptype, _ = resolve_problem_type(
-        "Decide which warehouses to open with fixed costs and serve stores.",
-        [Path("fixed_cost.csv"), Path("demand.csv")],
-        columns=["fixed_costs", "demand"],
-    )
-    assert ptype == "FLP"
-
-    ptype, _ = resolve_problem_type(
-        "Cut 10m steel bars into 3m and 4m pieces to minimize waste.",
-        [],
-        columns=[],
-    )
-    assert ptype.startswith("Others")
-
-
-def test_industryor_markdown_table_extraction(tmp_path):
-    from sdc.convert_external_or import extract_industryor_tables
-
-    q = (
-        "A company produces two products.\n\n"
-        "Table 1\n\n"
-        "| Type | Cost | Capacity |\n"
-        "| --- | --- | --- |\n"
-        "| A | 10 | 5 |\n"
-        "| B | 20 | 8 |\n\n"
-        "Minimize total cost."
-    )
-    rewritten, tables, status = extract_industryor_tables(q)
-    assert status == "ok"
-    assert len(tables) == 1
-    assert list(tables[0].columns) == ["Type", "Cost", "Capacity"]
-    assert "10 | 5" not in rewritten
-    assert "[TABLE_PLACEHOLDER_0]" in rewritten
-
-
-def test_external_plus_lsor_split_invariants():
-    from sdc.run import load_sdc_config, load_benchmark, make_splits, dataset_group_key
-
-    cfg = load_sdc_config()
-    if cfg.get("split", {}).get("mode") != "external_plus_lsor":
-        return
-    bench = REPO / cfg["paths"]["benchmark_csv"]
-    if not bench.is_file():
-        return
-    df = load_benchmark(cfg)
-    splits = make_splits(cfg, df)
-    train, val, test = set(splits["train"]), set(splits["val"]), set(splits["test"])
-    assert not (train & val) and not (train & test) and not (val & test)
-    assert len(train) + len(val) + len(test) == len(df)
-    assert "source" in df.columns
-
-    for src in ("industry_or", "or_space_build"):
-        ids = set(df.index[df["source"] == src].tolist())
-        if not ids:
-            continue
-        assert ids.issubset(train)
-        assert not (ids & val) and not (ids & test)
-
-    lsor = set(df.index[df["source"] == "large_scale_or"].tolist())
-    if lsor:
-        n_tr = len(train & lsor)
-        n_va = len(val & lsor)
-        n_te = len(test & lsor)
-        assert n_tr + n_va + n_te == len(lsor)
-        # Approximate 20/30/50 with group rounding slack
-        assert 0.10 <= n_tr / len(lsor) <= 0.35
-        assert 0.20 <= n_va / len(lsor) <= 0.45
-        assert 0.35 <= n_te / len(lsor) <= 0.65
-
-    # No LSOR dataset-folder leakage across splits
-    split_map = {}
-    for name, ids in [("train", train), ("val", val), ("test", test)]:
-        for i in ids:
-            if str(df.loc[i, "source"]) != "large_scale_or":
-                continue
-            gk = dataset_group_key(df.loc[i, "Dataset_address"])
-            split_map.setdefault(gk, set()).add(name)
-    for gk, seen in split_map.items():
-        assert len(seen) == 1, f"LSOR group {gk} leaked across {seen}"
-
-
-def test_orspace_build_converted_artifacts():
-    csv_path = REPO / "Test_Dataset/OR-Space/OR-Space-Build-100.csv"
-    if not csv_path.is_file():
-        return
-    df = pd.read_csv(csv_path)
-    assert len(df) == 100
-    assert (df["source"] == "or_space_build").all()
-    assert df["Label-objective"].notna().all()
-    # Every listed CSV should exist
-    for addr in df["Dataset_address"].astype(str):
-        for rel in [ln.strip() for ln in addr.splitlines() if ln.strip()]:
-            assert (REPO / rel).is_file(), rel
-
-
-def test_industryor_converted_artifacts():
-    csv_path = REPO / "Test_Dataset/IndustryOR/IndustryOR-100.csv"
-    if not csv_path.is_file():
-        return
-    df = pd.read_csv(csv_path)
-    assert len(df) == 100
-    assert (df["source"] == "industry_or").all()
-    ok_n = int((df["extraction_status"] == "ok").sum())
-    assert ok_n >= 40
-    for _, row in df[df["extraction_status"] == "ok"].head(5).iterrows():
-        for rel in [ln.strip() for ln in str(row["Dataset_address"]).splitlines() if ln.strip()]:
-            assert (REPO / rel).is_file(), rel
-
-
 def test_splits_no_leakage():
     from sdc.run import load_sdc_config, load_benchmark, make_splits, dataset_group_key
 
@@ -577,6 +449,21 @@ def test_splits_no_leakage():
             split_map.setdefault(gk, set()).add(name)
     for gk, splits_seen in split_map.items():
         assert len(splits_seen) == 1, f"group {gk} leaked across {splits_seen}"
+
+
+def test_split_target_ratios():
+    from sdc.run import load_sdc_config, load_benchmark, make_splits
+
+    cfg = load_sdc_config()
+    df = load_benchmark(cfg)
+    splits = make_splits(cfg, df)
+    n = len(df)
+    n_tr, n_va, n_te = len(splits["train"]), len(splits["val"]), len(splits["test"])
+    assert n_tr + n_va + n_te == n
+    # Group-level rounding: allow slack around 60/10/30
+    assert 0.45 <= n_tr / n <= 0.75
+    assert 0.05 <= n_va / n <= 0.25
+    assert 0.15 <= n_te / n <= 0.45
 
 
 def test_rbf_kernel_and_gp_ei():
@@ -670,6 +557,22 @@ def test_evaluate_individual_respects_score_with_gurobi_flag():
     assert out.fitness is not None
     assert out.metadata.get("score_with_gurobi") is False
     assert out.metadata.get("n_scored_objectives", 0) == 0
+
+
+def test_map_parallel_preserves_order_and_resolve_workers():
+    from sdc.parallel import map_parallel, resolve_workers
+
+    assert resolve_workers(1) == 1
+    assert resolve_workers(0) == 1
+    assert resolve_workers(4, {"common": {"max_workers": 2}}) == 4
+    assert resolve_workers(None, {"common": {"max_workers": 3}}) == 3
+
+    def _square(x: int) -> int:
+        return x * x
+
+    items = list(range(12))
+    assert map_parallel(_square, items, workers=1) == [x * x for x in items]
+    assert map_parallel(_square, items, workers=4) == [x * x for x in items]
 
 
 def test_run_log_uses_scorer_gold_objective_field():

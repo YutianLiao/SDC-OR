@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -25,10 +26,14 @@ from .templates import (
     stub_gurobi_code,
     validate_json_schema,
 )
+from .ir_codegen import (
+    normalize_model_ir,
+    unconsumed_model_spec_fields,
+    verify_model_ir,
+    default_model_ir,
+)
 
-# --------------------------------------------------------------------------- #
 # Paths
-# --------------------------------------------------------------------------- #
 
 PKG_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PKG_DIR.parent
@@ -41,9 +46,7 @@ def resolve_repo_path(rel: str) -> Path:
     return (REPO_ROOT / rel).resolve()
 
 
-# --------------------------------------------------------------------------- #
 # Schema extraction
-# --------------------------------------------------------------------------- #
 
 
 def parse_dataset_paths(dataset_address: str) -> List[str]:
@@ -107,9 +110,7 @@ def schema_to_prompt(schema: dict) -> str:
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------- #
 # BM25 (no external dependency)
-# --------------------------------------------------------------------------- #
 
 
 def _tokenize(text: str) -> List[str]:
@@ -218,6 +219,36 @@ def _path_role_hint(path: str) -> str:
     return ""
 
 
+def _classify_flp_file(file_entry: dict) -> str:
+    """Best-effort role for uncapacitated / fixed-charge location CSV layouts."""
+    path = str(file_entry.get("path", "")).lower()
+    name = Path(path).name.lower()
+    cols = [str(c) for c in file_entry.get("columns", [])]
+    cl = [c.lower() for c in cols]
+    cl_set = set(cl)
+
+    if "demand" in name or "demand_requirement" in name:
+        return "demand"
+    if "demand" in cl_set and any(k in cl_set for k in ("customer", "destination", "customer id")):
+        return "demand"
+    if any(k in cl_set for k in ("fixed_cost", "fixed_costs", "fixedcost", "fixed opening cost")):
+        if "demand" not in cl_set and "plant" not in cl_set:
+            return "fixed"
+    if "plant" in cl_set and "fixed_cost" in cl_set:
+        return "facility_transport"
+    if "warehouse" in name or "facility_cost" in name or "service_center" in name:
+        return "fixed"
+    if "transport" in name or "shipping" in name:
+        return "cost"
+    if name == "cost.csv" and "fixed_cost" in cl_set:
+        return "facility_transport"
+    if name == "cost.csv" or (len(cols) >= 3 and cols[0].lower() in ("warehouse id", "origin")):
+        return "cost"
+    if "customer" in cl_set and len(cols) > 3 and "demand" not in cl_set:
+        return "cost"
+    return ""
+
+
 def build_heuristic_plan(schema: dict, problem_type: str) -> dict:
     """Build a best-effort data_plan from schema columns (for dry-run / RAG examples)."""
     family = normalize_problem_type(problem_type)
@@ -267,24 +298,123 @@ def build_heuristic_plan(schema: dict, problem_type: str) -> dict:
                 "value": "Fashion",
             }
         return plan
-    if family == "FLP" and len(files) >= 3:
+    if family == "FLP":
+        if not files or files[0].get("error"):
+            return example_data_plan("FLP")
+
+        role_to_idx: dict[str, int] = {}
+        for i, f in enumerate(files):
+            role = _classify_flp_file(f)
+            if role and role not in role_to_idx:
+                role_to_idx[role] = i
+
+        if len(files) == 2:
+            roles = [_classify_flp_file(f) for f in files]
+            if "demand" in roles:
+                dem_i = roles.index("demand")
+                other_i = 1 - dem_i
+            else:
+                dem_i, other_i = 1, 0
+            other_role = roles[other_i]
+
+            if other_role == "facility_transport":
+                fac_i = other_i
+                plan: dict[str, Any] = {
+                    "problem_type": "FLP",
+                    "tables": [
+                        {"file_index": fac_i, "role": "facility_transport"},
+                        {"file_index": dem_i, "role": "demand"},
+                    ],
+                    "bindings": {
+                        "facility_id": {
+                            "file_index": fac_i,
+                            "column": pick(fac_i, "plant", "Warehouse ID", "Facility", "warehouse"),
+                        },
+                        "fixed_cost": {
+                            "file_index": fac_i,
+                            "column": pick(fac_i, "fixed_cost", "fixed_costs", "Fixed_Cost", "FixedCost"),
+                        },
+                        "demand_id": {
+                            "file_index": dem_i,
+                            "column": pick(dem_i, "customer", "Customer ID", "Customer", "Destination"),
+                        },
+                        "demand": {"file_index": dem_i, "column": pick(dem_i, "demand", "Demand")},
+                    },
+                }
+                cap_col = pick(fac_i, "capacity", "Capacity")
+                if cap_col in cols(fac_i):
+                    plan["bindings"]["capacity"] = {"file_index": fac_i, "column": cap_col}
+                return plan
+
+            fix_i = role_to_idx.get("fixed", other_i if other_role == "fixed" else 1)
+            cost_i = role_to_idx.get("cost", other_i if other_role == "cost" else 0)
+            return {
+                "problem_type": "FLP",
+                "tables": [
+                    {"file_index": cost_i, "role": "cost"},
+                    {"file_index": fix_i, "role": "fixed"},
+                ],
+                "bindings": {
+                    "demand_id": {
+                        "file_index": cost_i,
+                        "column": pick(cost_i, "Customer", "customer", "Destination", "Origin"),
+                    },
+                    "facility_id": {
+                        "file_index": fix_i,
+                        "column": pick(fix_i, "Service Center", "Warehouse ID", "Facility", "warehouse"),
+                    },
+                    "fixed_cost": {
+                        "file_index": fix_i,
+                        "column": pick(
+                            fix_i,
+                            "Fixed Opening Cost",
+                            "fixed_cost",
+                            "Fixed_Cost",
+                            "FixedCost",
+                            "fixed_costs",
+                        ),
+                    },
+                },
+            }
+
+        dem_i = role_to_idx.get("demand", 0)
+        fix_i = role_to_idx.get("fixed", 1 if len(files) > 1 else 0)
+        cost_i = role_to_idx.get("cost", 2 if len(files) > 2 else fix_i)
+        if cost_i == fix_i and len(files) >= 3:
+            for i in range(len(files)):
+                if i not in (dem_i, fix_i):
+                    cost_i = i
+                    break
+
         return {
             "problem_type": "FLP",
             "tables": [
-                {"file_index": 0, "role": "demand"},
-                {"file_index": 1, "role": "fixed"},
-                {"file_index": 2, "role": "cost"},
+                {"file_index": dem_i, "role": "demand"},
+                {"file_index": fix_i, "role": "fixed"},
+                {"file_index": cost_i, "role": "cost"},
             ],
             "bindings": {
-                "demand_id": {"file_index": 0, "column": pick(0, "customer", "store", "Customer", "Customer ID")},
-                "demand": {"file_index": 0, "column": pick(0, "demand", "Demand")},
+                "demand_id": {
+                    "file_index": dem_i,
+                    "column": pick(dem_i, "customer", "Customer ID", "Customer", "Destination", "store"),
+                },
+                "demand": {"file_index": dem_i, "column": pick(dem_i, "demand", "Demand")},
                 "facility_id": {
-                    "file_index": 1,
-                    "column": pick(1, "supplier", "facility", "warehouse", "Warehouse ID", "Unnamed: 0"),
+                    "file_index": fix_i,
+                    "column": pick(
+                        fix_i,
+                        "supplier",
+                        "facility",
+                        "warehouse",
+                        "Warehouse ID",
+                        "Facility",
+                        "Service Center",
+                        "Unnamed: 0",
+                    ),
                 },
                 "fixed_cost": {
-                    "file_index": 1,
-                    "column": pick(1, "fixed_costs", "fixed_cost", "Fixed_Cost", "cost"),
+                    "file_index": fix_i,
+                    "column": pick(fix_i, "fixed_costs", "fixed_cost", "Fixed_Cost", "FixedCost", "cost"),
                 },
             },
         }
@@ -349,13 +479,15 @@ def build_heuristic_plan(schema: dict, problem_type: str) -> dict:
         bindings: dict[str, dict[str, Any]] = {
             "obj_coeff": {
                 "file_index": 0,
-                "column": pick(0, "value", "revenue", "profit", "requirement", "cost", "price"),
+                "column": pick(0, "value", "revenue", "profit", "requirement", "cost", "price", "selling"),
             },
             "id_column": {
                 "file_index": 0,
                 "column": pick(0, "item", "product", "time", "id", "name"),
             },
         }
+        if any("capacity" in str(c).lower() for c in c0):
+            bindings["capacity"] = {"file_index": 0, "column": pick(0, "capacity")}
         if any("weight" in str(c).lower() for c in c0):
             bindings["weight"] = {"file_index": 0, "column": pick(0, "weight")}
         elif any("labor" in str(c).lower() or "resource" in str(c).lower() for c in c0):
@@ -363,9 +495,24 @@ def build_heuristic_plan(schema: dict, problem_type: str) -> dict:
                 "file_index": 0,
                 "column": pick(0, "labor", "resource", "usage"),
             }
+        if any("demand" in str(c).lower() for c in c0):
+            bindings["demand_ub"] = {"file_index": 0, "column": pick(0, "demand")}
+        if any("inventory" in str(c).lower() for c in c0):
+            bindings["inventory_ub"] = {"file_index": 0, "column": pick(0, "inventory")}
+        # Multi-table Others: bind extra numeric columns from file 1+
+        for fi in range(1, len(schema.get("files") or [])):
+            cf = cols(fi)
+            if not cf:
+                continue
+            bindings.setdefault("resource_limit", {
+                "file_index": fi,
+                "column": pick(fi, "capacity", "limit", "budget"),
+            })
+            break
         return {
             "problem_type": "Others",
-            "tables": [{"file_index": 0, "role": "main"}],
+            "tables": [{"file_index": i, "role": "main" if i == 0 else f"aux_{i}"}
+                       for i, _ in enumerate(schema.get("files") or []) if cols(i)],
             "bindings": bindings,
         }
     return example_data_plan(family)
@@ -414,9 +561,37 @@ def build_fallback_plan(schema: dict, problem_type: str) -> dict:
     }
 
 
+def parse_label_model(raw: str) -> dict | None:
+    """Parse Label-model cell; supports {data_plan, model_spec} or legacy data_plan-only."""
+    text = (raw or "").strip()
+    if not text.startswith("{"):
+        return None
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if "data_plan" in obj:
+        return obj
+    if "bindings" in obj and "problem_type" in obj:
+        return {"data_plan": obj}
+    return None
+
+
+def label_model_data_plan(raw: str) -> dict | None:
+    parsed = parse_label_model(raw)
+    if parsed and "data_plan" in parsed:
+        return parsed["data_plan"]
+    return None
+
+
 def plan_example_from_row(row: dict) -> dict:
-    """Derive a structure few-shot plan from a Train row's real CSV schema."""
+    """Derive a structure few-shot plan from a Train row (prefer gold Label-model)."""
     ptype = str(row.get("Problem Type", ""))
+    gold_plan = label_model_data_plan(str(row.get("Label-model", "")))
+    if gold_plan:
+        return gold_plan
     try:
         schema = extract_schema(str(row.get("Dataset_address", "")))
         if schema.get("files") and not schema["files"][0].get("error"):
@@ -451,9 +626,7 @@ def build_corpus_from_rows(
     return idx
 
 
-# --------------------------------------------------------------------------- #
 # Verifier
-# --------------------------------------------------------------------------- #
 
 
 def apply_row_filter(df: pd.DataFrame, rf: dict) -> pd.DataFrame:
@@ -513,9 +686,7 @@ def verify_data_plan(schema: dict, plan: dict) -> Tuple[bool, List[str]]:
     return len(errors) == 0, errors
 
 
-# --------------------------------------------------------------------------- #
 # LLM helpers
-# --------------------------------------------------------------------------- #
 
 
 def extract_json_block(text: str) -> dict:
@@ -570,6 +741,8 @@ class InstanceResult:
     code: str = ""
     status: str = "pending"
     plan_invalid: bool = False
+    ir_valid: bool = False
+    ir_errors: List[str] = field(default_factory=list)
     calls: List[CallRecord] = field(default_factory=list)
     stages: Dict[str, float] = field(default_factory=dict)
     extra: Dict[str, Any] = field(default_factory=dict)
@@ -590,17 +763,19 @@ class LLMRunner:
         self.pricing = pricing or {}
         self.prompts = prompts or {}
         self._llms: dict[str, Any] = {}
+        self._llm_lock = threading.Lock()
 
     def _get_llm(self, role: str):
-        if role in self._llms:
-            return self._llms[role]
-        if self.dry_run or self.cfg is None:
-            return None
-        sys.path.insert(0, str(REPO_ROOT / "vendor"))
-        import leanopt_exp as lx  # noqa: WPS433
+        with self._llm_lock:
+            if role in self._llms:
+                return self._llms[role]
+            if self.dry_run or self.cfg is None:
+                return None
+            sys.path.insert(0, str(REPO_ROOT / "vendor"))
+            import leanopt_exp as lx  # noqa: WPS433
 
-        self._llms[role] = lx.build_llm(self.cfg, role)
-        return self._llms[role]
+            self._llms[role] = lx.build_llm(self.cfg, role)
+            return self._llms[role]
 
     def invoke(self, role: str, system: str, user: str, stage: str = "") -> Tuple[str, CallRecord]:
         t0 = time.perf_counter()
@@ -695,17 +870,35 @@ class LLMRunner:
             else:
                 plan = example_data_plan(pt)
                 plan.pop("row_filter", None)
+            if "model_ir" in user.lower() or "Return one JSON object" in user:
+                ir = (
+                    _others_ir_from_plan(plan)
+                    if normalize_problem_type(pt) == "Others"
+                    else default_model_spec(pt)
+                )
+                return json.dumps({"data_plan": plan, "model_ir": ir}, indent=2)
             return json.dumps(plan, indent=2)
         if role == "modeler":
-            return json.dumps(default_model_spec("NRM"), indent=2)
+            pt = "NRM"
+            for t in ("TP", "NRM", "RA", "AP", "FLP", "Others"):
+                if f"Problem type: {t}" in user or f'"problem_type": "{t}"' in user:
+                    pt = t
+                    break
+            return json.dumps(default_model_spec(pt), indent=2)
         if role == "bare":
             return "```python\nimport gurobipy as gp\nprint('Optimal objective: 0.0')\n```"
+        if role == "rag_judge":
+            return json.dumps({
+                "type_match": 4,
+                "binding_overlap": 3,
+                "constraint_role_match": 3,
+                "would_help_plan": True,
+                "rationale": "dry-run mock",
+            })
         return "{}"
 
 
-# --------------------------------------------------------------------------- #
 # Pipeline stages
-# --------------------------------------------------------------------------- #
 
 
 def classify_instance(
@@ -920,6 +1113,42 @@ def plan_refine(
     return plan, calls, feedback
 
 
+def _others_ir_from_plan(data_plan: dict) -> dict:
+    """Build a useful Others IR from bindings (capacity / knapsack / resource)."""
+    ir = default_model_ir("Others")
+    bindings = (data_plan or {}).get("bindings") or {}
+    constraints: List[dict] = []
+    if "capacity" in bindings:
+        constraints.append({"recipe": "per_index_ub", "ub_binding": "capacity"})
+    if "inventory_ub" in bindings:
+        constraints.append({"recipe": "per_index_ub", "ub_binding": "inventory_ub"})
+    if "demand_ub" in bindings:
+        constraints.append({"recipe": "per_index_ub", "ub_binding": "demand_ub"})
+    if "weight" in bindings:
+        lim = bindings.get("limit", {})
+        c: dict[str, Any] = {"recipe": "weighted_sum_le", "weight_binding": "weight"}
+        if isinstance(lim, dict) and lim.get("value") is not None:
+            c["limit_value"] = float(lim["value"])
+        elif "resource_limit" in bindings:
+            c["limit_binding"] = "resource_limit"
+        else:
+            c["limit_value"] = 15.0
+        constraints.append(c)
+    if "resource_use" in bindings:
+        c = {"recipe": "weighted_sum_le", "weight_binding": "resource_use"}
+        if "resource_limit" in bindings:
+            c["limit_binding"] = "resource_limit"
+        else:
+            c["limit_value"] = float((bindings.get("limit") or {}).get("value", 0) or 0)
+        constraints.append(c)
+    for key in ("obj_coeff", "profit", "value", "revenue"):
+        if key in bindings:
+            ir["objective"]["coeff_binding"] = key
+            break
+    ir["constraints"] = constraints
+    return ir
+
+
 def build_model_spec(
     query: str,
     data_plan: dict,
@@ -928,18 +1157,124 @@ def build_model_spec(
 ) -> Tuple[dict, List[CallRecord], List[str]]:
     calls: List[CallRecord] = []
     sys_prompt = prompt or runner.prompts.get("modeler", "")
-    user = f"Query:\n{query}\n\nValidated data_plan:\n{json.dumps(data_plan, indent=2)}"
+    recipe_hint = (
+        "\nAllowed constraint recipes ONLY: "
+        "per_index_ub, weighted_sum_le, sum_le, transport_demand_ge, "
+        "transport_supply_le, assign_row_le, assign_col_eq, facility_demand_ge, facility_link.\n"
+        "Output model_ir JSON with sense, variables, objective.coeff_binding, "
+        "constraints[].recipe — never free-form expr strings for production constraints."
+    )
+    user = (
+        f"Query:\n{query}\n\nValidated data_plan:\n{json.dumps(data_plan, indent=2)}"
+        f"{recipe_hint}"
+    )
     text, rec = runner.invoke("modeler", sys_prompt, user, "modeler")
     calls.append(rec)
+    ptype = data_plan.get("problem_type", "Others")
     try:
         spec = extract_json_block(text)
+        # Accept either nested model_ir or flat
+        if "model_ir" in spec and isinstance(spec["model_ir"], dict):
+            spec = spec["model_ir"]
+        if "model_spec" in spec and isinstance(spec["model_spec"], dict) and "sense" not in spec:
+            spec = spec["model_spec"]
         errs = validate_json_schema(spec, MODEL_SPEC_SCHEMA)
-        if errs:
-            return default_model_spec(data_plan.get("problem_type", "")), calls, errs
-        return spec, calls, []
+        ir = normalize_model_ir(spec, ptype)
+        if normalize_problem_type(ptype) == "Others" and not ir.get("constraints"):
+            # Enrich empty Others IR from plan bindings
+            enriched = _others_ir_from_plan(data_plan)
+            if enriched.get("constraints"):
+                ir = enriched
+        ok_ir, ir_errs = verify_model_ir(data_plan, ir)
+        if errs or not ok_ir:
+            fallback = (
+                _others_ir_from_plan(data_plan)
+                if normalize_problem_type(ptype) == "Others"
+                else default_model_spec(ptype)
+            )
+            return fallback, calls, (errs or []) + (ir_errs or [])
+        return ir, calls, []
     except Exception as e:  # noqa: BLE001
-        family = data_plan.get("problem_type", "Others")
-        return default_model_spec(family), calls, [str(e)]
+        if normalize_problem_type(ptype) == "Others":
+            return _others_ir_from_plan(data_plan), calls, [str(e)]
+        return default_model_spec(ptype), calls, [str(e)]
+
+
+def plan_and_model_joint(
+    query: str,
+    schema: dict,
+    problem_type: str,
+    runner: LLMRunner,
+    *,
+    examples: Optional[List[dict]] = None,
+    max_retries: int = 2,
+    prompt: str = "",
+) -> Tuple[Optional[dict], Optional[dict], List[CallRecord], List[str], List[str]]:
+    """Single LLM call producing {data_plan, model_ir}."""
+    calls: List[CallRecord] = []
+    feedback: List[str] = []
+    sys_prompt = (
+        prompt
+        or runner.prompts.get("planner_modeler_joint")
+        or (
+            "Output STRICT JSON with keys data_plan and model_ir. "
+            "data_plan: problem_type, tables, bindings, optional row_filter. "
+            "model_ir: sense, variables, objective.coeff_binding, constraints with recipe only."
+        )
+    )
+    examples_json = json.dumps(
+        examples if examples else [example_data_plan(problem_type)],
+        indent=2,
+        ensure_ascii=False,
+    )
+    plan = None
+    ir = None
+    plan_errs: List[str] = []
+    ir_errs: List[str] = []
+    for _attempt in range(max_retries + 1):
+        user = (
+            f"Problem type: {problem_type}\nQuery:\n{query}\n\n"
+            f"Schema:\n{schema_to_prompt(schema)}\n\n"
+            f"Structure examples:\n{examples_json}\n"
+            "Return one JSON object: {\"data_plan\": {...}, \"model_ir\": {...}}"
+        )
+        if feedback:
+            user += "\nPrevious errors:\n" + "\n".join(feedback)
+        text, rec = runner.invoke(
+            "data_planner", sys_prompt, user, "planner_modeler_joint"
+        )
+        calls.append(rec)
+        try:
+            blob = extract_json_block(text)
+            plan = blob.get("data_plan") or blob
+            ir = blob.get("model_ir") or blob.get("model_spec")
+            if not isinstance(plan, dict):
+                feedback = ["data_plan missing"]
+                continue
+            plan["problem_type"] = normalize_problem_type(
+                plan.get("problem_type") or problem_type
+            )
+            ok_p, plan_errs = verify_data_plan(schema, plan)
+            if ir is None:
+                ir_errs = ["model_ir missing"]
+                feedback = plan_errs + ir_errs
+                continue
+            ir = normalize_model_ir(ir, plan["problem_type"])
+            ok_i, ir_errs = verify_model_ir(plan, ir)
+            if ok_p and ok_i:
+                return plan, ir, calls, [], []
+            feedback = (plan_errs or []) + (ir_errs or [])
+        except Exception as e:  # noqa: BLE001
+            feedback = [str(e)]
+    if runner.dry_run:
+        plan = build_heuristic_plan(schema, problem_type)
+        ir = (
+            _others_ir_from_plan(plan)
+            if normalize_problem_type(problem_type) == "Others"
+            else default_model_spec(problem_type)
+        )
+        return plan, ir, calls, [], []
+    return plan, ir, calls, plan_errs or feedback, ir_errs or feedback
 
 
 def run_bare(
@@ -974,6 +1309,10 @@ def run_sdc_pipeline(
     never_abort: bool = True,
     rag_mode: str = "legacy_bm25",
     query_char_limit: int = 300,
+    no_type_routing: bool = False,
+    joint_plan_model: bool = False,
+    codegen_mode: str = "ir_recipes",
+    filter_by_type: Optional[bool] = None,
 ) -> InstanceResult:
     """Full SDC path for one benchmark row.
 
@@ -981,6 +1320,8 @@ def run_sdc_pipeline(
       - legacy_bm25: Query → BM25 → single planner (original behavior)
       - agentic_bm25 / agentic_hybrid / agentic_hybrid_rerank:
         Draft → retrieve(draft query) → Refine
+    no_type_routing: force Others codegen + no classifier (SDC-Oracle no-type)
+    joint_plan_model: single LLM call for data_plan + model_ir
     """
     prompts = prompts or runner.prompts
     root = repo_root or REPO_ROOT
@@ -994,13 +1335,22 @@ def run_sdc_pipeline(
         rag_mode = getattr(retriever, "mode", rag_mode) or rag_mode
         rag_k = int(getattr(retriever, "top_k", rag_k) or rag_k)
         bm25_for_cls = getattr(retriever, "bm25", None)
+        if filter_by_type is not None:
+            retriever.filter_by_type = bool(filter_by_type)
     else:
         bm25_for_cls = rag_index if use_rag else None
 
+    use_type_filter = (
+        bool(getattr(retriever, "filter_by_type", True))
+        if filter_by_type is None
+        else bool(filter_by_type)
+    )
     agentic = rag_mode.startswith("agentic") and use_rag
 
     result = InstanceResult(instance_id=iid, query=query, gold_type=gold)
     result.extra["retrieval_mode"] = rag_mode if use_rag else "none"
+    result.extra["codegen_mode"] = codegen_mode
+    result.extra["rag_scope"] = "full_train" if not use_type_filter else "type_filtered"
     t0 = time.perf_counter()
     try:
         schema = extract_schema(dataset, root)
@@ -1012,8 +1362,12 @@ def run_sdc_pipeline(
         result.extra.setdefault("stage_fallbacks", []).append("schema_fallback")
     result.stages["schema"] = round(time.perf_counter() - t0, 3)
 
-    if oracle_type:
+    if no_type_routing:
+        result.predicted_type = "Others"
+        result.extra["routing_mode"] = "no_type"
+    elif oracle_type:
         result.predicted_type = normalize_problem_type(gold)
+        result.extra["routing_mode"] = "oracle_type"
     elif use_classification:
         t1 = time.perf_counter()
         try:
@@ -1029,25 +1383,86 @@ def run_sdc_pipeline(
             result.predicted_type = normalize_problem_type(predicted)
             result.extra["classification_rag"] = rag_meta
             result.extra["classification_raw"] = predicted
+            result.extra["routing_mode"] = "classified"
         except Exception as e:  # noqa: BLE001
             if not never_abort:
                 raise
             result.predicted_type = normalize_problem_type(gold) or "Others"
             result.extra["classification_error"] = str(e)
             result.extra.setdefault("stage_fallbacks", []).append("classification_fallback")
+            result.extra["routing_mode"] = "classified_fallback"
         result.stages["classification"] = round(time.perf_counter() - t1, 3)
     else:
         result.predicted_type = normalize_problem_type(gold)
+        result.extra["routing_mode"] = "gold_passthrough"
 
     ptype = result.predicted_type or normalize_problem_type(gold)
+    if no_type_routing:
+        ptype = "Others"
 
     draft: Optional[dict] = None
     retrieval_query = ""
     plan: Optional[dict] = None
     plan_calls: List[CallRecord] = []
     plan_errs: List[str] = []
+    spec: Optional[dict] = None
+    joint_done = False
 
-    if agentic:
+    type_filter_arg = ptype if use_type_filter else None
+
+    if joint_plan_model:
+        # Joint path: optional retrieve then one plan+model call
+        examples: List[dict] = []
+        t_ret = time.perf_counter()
+        if use_rag and retriever is not None:
+            q = query
+            if agentic:
+                draft, draft_calls, draft_ok, draft_errs = plan_draft(
+                    query, schema, ptype, runner,
+                    prompt=prompts.get("data_planner_draft", ""),
+                )
+                result.calls.extend(draft_calls)
+                result.extra["draft_plan"] = draft
+                result.extra["draft_ok"] = draft_ok
+                q = build_retrieval_query(query, draft, query_char_limit=query_char_limit)
+                result.extra["retrieval_query"] = q[:500]
+            ret = retriever.retrieve(
+                q, type_filter=type_filter_arg, exclude_id=iid, top_k=rag_k,
+            )
+            examples = ret.example_plans()
+            result.extra.update(ret.to_log_dict(q))
+        result.stages["retrieve"] = round(time.perf_counter() - t_ret, 3)
+
+        t_joint = time.perf_counter()
+        plan, spec, plan_calls, plan_errs, ir_errs = plan_and_model_joint(
+            query, schema, ptype, runner,
+            examples=examples,
+            max_retries=max_planner_retries,
+            prompt=prompts.get("planner_modeler_joint", ""),
+        )
+        result.calls.extend(plan_calls)
+        result.stages["planner_modeler_joint"] = round(time.perf_counter() - t_joint, 3)
+        result.data_plan = plan
+        result.model_spec = spec
+        if plan_errs or plan is None:
+            result.plan_invalid = True
+            result.verifier_ok = False
+            result.verifier_errors = plan_errs or ["joint plan failed"]
+        else:
+            ok, verr = verify_data_plan(schema, plan)
+            result.verifier_ok = ok
+            result.verifier_errors = verr
+            if not ok:
+                result.plan_invalid = True
+        if ir_errs or spec is None:
+            result.ir_valid = False
+            result.ir_errors = ir_errs or ["joint model_ir missing"]
+        elif plan is not None and spec is not None:
+            ok_ir, ir_e = verify_model_ir(plan, spec)
+            result.ir_valid = ok_ir
+            result.ir_errors = ir_e
+        joint_done = True
+    elif agentic:
         # ---- Step A: Draft (no retrieval) ----
         t_draft = time.perf_counter()
         try:
@@ -1088,11 +1503,11 @@ def run_sdc_pipeline(
 
         # ---- Step B: Retrieve with draft query ----
         t_ret = time.perf_counter()
-        examples: List[dict] = []
+        examples = []
         if retriever is not None:
             ret = retriever.retrieve(
                 retrieval_query,
-                type_filter=draft_type,
+                type_filter=draft_type if use_type_filter else None,
                 exclude_id=iid,
                 top_k=rag_k,
             )
@@ -1102,7 +1517,7 @@ def run_sdc_pipeline(
             hits = bm25_for_cls.search(
                 retrieval_query,
                 top_k=rag_k,
-                type_filter=draft_type,
+                type_filter=draft_type if use_type_filter else None,
                 exclude_ids=[iid],
             )
             examples = [m.get("data_plan_example") for _, m in hits if m.get("data_plan_example")]
@@ -1137,7 +1552,6 @@ def run_sdc_pipeline(
         result.stages["data_planner"] = round(
             result.stages.get("draft", 0) + result.stages.get("refine", 0), 3
         )
-        # Optional draft→final edit signal
         if draft and plan:
             result.extra["draft_to_final_changed"] = draft != plan
     else:
@@ -1149,74 +1563,130 @@ def run_sdc_pipeline(
                 schema,
                 ptype,
                 runner,
-                bm25_for_cls,
+                bm25_for_cls if use_type_filter else None,
                 rag_k,
                 iid,
                 max_planner_retries,
                 prompt=prompts.get("data_planner", ""),
             )
+            # When not filtering by type, still retrieve without type filter via BM25
+            if not use_type_filter and use_rag and bm25_for_cls is not None and plan is None:
+                pass  # plan_data already ran; for untyped RAG we need custom path
         except Exception as e:  # noqa: BLE001
             if not never_abort:
                 raise
             plan, plan_calls, plan_errs = None, [], [str(e)]
+        # Untyped legacy: re-plan with examples from full-train BM25 if needed
+        if not use_type_filter and use_rag and bm25_for_cls is not None:
+            hits = bm25_for_cls.search(query, top_k=rag_k, type_filter=None, exclude_ids=[iid])
+            examples = [m.get("data_plan_example") for _, m in hits if m.get("data_plan_example")]
+            result.extra["hits_bm25"] = [
+                {"score": s, "instance_id": m.get("instance_id"), "problem_type": m.get("problem_type")}
+                for s, m in hits
+            ]
+            if plan is None or plan_errs:
+                plan, plan_calls2, plan_errs = plan_refine(
+                    query, schema, ptype, runner,
+                    draft=None, examples=examples,
+                    max_retries=max_planner_retries,
+                    prompt=prompts.get("data_planner", ""),
+                )
+                plan_calls = plan_calls + plan_calls2
         result.stages["data_planner"] = round(time.perf_counter() - t2, 3)
 
-    result.calls.extend(plan_calls)
-    result.data_plan = plan
-
-    if plan is None or plan_errs:
-        result.verifier_ok = False
-        result.verifier_errors = plan_errs or ["planner failed"]
-        result.plan_invalid = True
-        if not never_abort:
-            result.status = "plan_invalid"
-            return result
-        result.extra["llm_plan_errors"] = list(result.verifier_errors)
-        plan = build_fallback_plan(schema, ptype)
+    if not joint_done:
+        result.calls.extend(plan_calls)
         result.data_plan = plan
-        result.extra["plan_fallback"] = True
-        result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
 
-    ok, verr = verify_data_plan(schema, plan)
-    result.verifier_ok = ok
-    result.verifier_errors = verr
-    if not ok:
-        result.plan_invalid = True
-        if not never_abort:
-            result.status = "plan_invalid"
-            return result
-        # A plan without filters is more robust against LLM-selected empty subsets.
-        plan = build_fallback_plan(schema, "Others")
-        plan.pop("row_filter", None)
-        result.data_plan = plan
+        if plan is None or plan_errs:
+            result.verifier_ok = False
+            result.verifier_errors = plan_errs or ["planner failed"]
+            result.plan_invalid = True
+            if not never_abort:
+                result.status = "plan_invalid"
+                return result
+            result.extra["llm_plan_errors"] = list(result.verifier_errors)
+            plan = build_fallback_plan(schema, ptype)
+            result.data_plan = plan
+            result.extra["plan_fallback"] = True
+            result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
+
         ok, verr = verify_data_plan(schema, plan)
         result.verifier_ok = ok
         result.verifier_errors = verr
-        result.extra["plan_fallback"] = True
-        result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
+        if not ok:
+            result.plan_invalid = True
+            if not never_abort:
+                result.status = "plan_invalid"
+                return result
+            plan = build_fallback_plan(schema, "Others")
+            plan.pop("row_filter", None)
+            result.data_plan = plan
+            ok, verr = verify_data_plan(schema, plan)
+            result.verifier_ok = ok
+            result.verifier_errors = verr
+            result.extra["plan_fallback"] = True
+            result.extra.setdefault("stage_fallbacks", []).append("plan_fallback")
 
-    t3 = time.perf_counter()
-    try:
-        spec, spec_calls, spec_errs = build_model_spec(
-            query, plan, runner, prompt=prompts.get("modeler", "")
-        )
-    except Exception as e:  # noqa: BLE001
-        if not never_abort:
-            raise
-        spec, spec_calls, spec_errs = default_model_spec(ptype), [], [str(e)]
-        result.extra.setdefault("stage_fallbacks", []).append("modeler_fallback")
-    result.calls.extend(spec_calls)
-    result.model_spec = spec
-    result.stages["modeler"] = round(time.perf_counter() - t3, 3)
-    if spec_errs:
-        result.extra["model_spec_warnings"] = spec_errs
-        if never_abort:
+        t3 = time.perf_counter()
+        try:
+            spec, spec_calls, spec_errs = build_model_spec(
+                query, plan, runner, prompt=prompts.get("modeler", "")
+            )
+        except Exception as e:  # noqa: BLE001
+            if not never_abort:
+                raise
+            spec, spec_calls, spec_errs = default_model_spec(ptype), [], [str(e)]
             result.extra.setdefault("stage_fallbacks", []).append("modeler_fallback")
+        result.calls.extend(spec_calls)
+        result.model_spec = spec
+        result.stages["modeler"] = round(time.perf_counter() - t3, 3)
+        if spec_errs:
+            result.extra["model_spec_warnings"] = spec_errs
+            if never_abort:
+                result.extra.setdefault("stage_fallbacks", []).append("modeler_fallback")
+
+    # IR verification (always)
+    if plan is not None and spec is not None:
+        ok_ir, ir_e = verify_model_ir(plan, spec)
+        result.ir_valid = ok_ir
+        result.ir_errors = ir_e
+        if not ok_ir:
+            if not never_abort:
+                result.status = "ir_invalid"
+                return result
+            # Fail-closed enrichment then re-verify; do not silently use legacy hardcode
+            if normalize_problem_type(ptype) == "Others":
+                spec = _others_ir_from_plan(plan)
+            else:
+                spec = default_model_spec(ptype)
+            result.model_spec = spec
+            ok_ir2, ir_e2 = verify_model_ir(plan, spec)
+            result.ir_valid = ok_ir2
+            result.ir_errors = ir_e2
+            result.extra["ir_fallback"] = True
+            result.extra.setdefault("stage_fallbacks", []).append("ir_fallback")
+        result.extra["unconsumed_model_fields"] = unconsumed_model_spec_fields(
+            spec or {}, codegen_mode
+        )
+        result.extra["ir_consumed"] = True
+
+    if plan is None:
+        plan = build_fallback_plan(schema, ptype)
+        result.data_plan = plan
+    if spec is None:
+        spec = (
+            _others_ir_from_plan(plan)
+            if normalize_problem_type(ptype) == "Others"
+            else default_model_spec(ptype)
+        )
+        result.model_spec = spec
 
     t4 = time.perf_counter()
     try:
         result.code = render_code(
-            ptype, schema, plan, spec, str(root).replace("\\", "/")
+            ptype, schema, plan, spec, str(root).replace("\\", "/"),
+            codegen_mode=codegen_mode,
         )
         result.status = "ok"
     except Exception as e:  # noqa: BLE001
@@ -1225,9 +1695,11 @@ def run_sdc_pipeline(
             result.status = "codegen_failed"
         else:
             try:
+                fb_plan = build_fallback_plan(schema, "Others")
                 result.code = render_code(
-                    "Others", schema, build_fallback_plan(schema, "Others"),
-                    default_model_spec("Others"), str(root).replace("\\", "/"),
+                    "Others", schema, fb_plan,
+                    _others_ir_from_plan(fb_plan), str(root).replace("\\", "/"),
+                    codegen_mode=codegen_mode,
                 )
                 result.extra.setdefault("stage_fallbacks", []).append("codegen_fallback")
             except Exception as fallback_error:  # noqa: BLE001

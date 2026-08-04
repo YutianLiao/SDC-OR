@@ -7,9 +7,7 @@ from typing import Any, Dict
 
 from jinja2 import Environment, BaseLoader, select_autoescape
 
-# --------------------------------------------------------------------------- #
 # JSON Schema (draft-07 style, validated manually)
-# --------------------------------------------------------------------------- #
 
 DATA_PLAN_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -79,9 +77,7 @@ MODEL_SPEC_SCHEMA: Dict[str, Any] = {
     },
 }
 
-# --------------------------------------------------------------------------- #
 # Jinja2 environment
-# --------------------------------------------------------------------------- #
 
 _ENV = Environment(
     loader=BaseLoader(),
@@ -358,8 +354,9 @@ else:
     sys.exit(1)
 """
 
-_OTHERS_TEMPLATE = _HEADER + """
-# Others — generic single/multi CSV (schema-driven bindings)
+# Legacy narrow Others kept for ablation; production Others uses IR generic compiler.
+_OTHERS_TEMPLATE_LEGACY = _HEADER + """
+# Others — legacy narrow skeleton (capacity XOR knapsack)
 {% if paths %}
 {% for p in paths %}
 df{{ loop.index0 }} = pd.read_csv(_p({{ p | tojson }}), encoding='utf-8', low_memory=False)
@@ -374,7 +371,6 @@ df = df{{ row_filter.file_index }}[df{{ row_filter.file_index }}[{{ row_filter.c
 {% endif %}
 {% endif %}
 n = len(df)
-# Bindings from data_plan
 {% for key, b in bindings.items() %}
 {% if key not in ('id_column', 'agent', 'task', 'limit') and b.get('column') %}
 {{ key }} = df{{ b.file_index }}[{{ b.column | tojson }}].astype(float).values if {{ b.file_index }} == 0 else df{{ b.file_index }}[{{ b.column | tojson }}].astype(float).values
@@ -411,6 +407,9 @@ else:
     print(f"Solver status: {m.Status}")
     sys.exit(1)
 """
+
+# Enhanced Others alias — production path uses ir_codegen.render_ir_code for Others.
+_OTHERS_TEMPLATE = _OTHERS_TEMPLATE_LEGACY
 
 TEMPLATES = {
     "NRM": _NRM_TEMPLATE,
@@ -513,8 +512,15 @@ def render_code(
     data_plan: dict,
     model_spec: dict,
     repo_root: str,
+    *,
+    codegen_mode: str = "ir_recipes",
 ) -> str:
-    """Render Gurobi Python from plan + spec."""
+    """Render Gurobi Python from plan + spec.
+
+    codegen_mode:
+      - ir_recipes (default): Modeler IR is the control plane
+      - legacy_template: hard-coded Jinja skeletons (rollback / ablation)
+    """
     family = normalize_problem_type(problem_type)
     all_files = schema.get("files", [])
     usable = [(i, f) for i, f in enumerate(all_files) if not f.get("error")]
@@ -542,6 +548,24 @@ def render_code(
         or bindings.get("revenue")
         or {}
     )
+
+    if codegen_mode != "legacy_template":
+        from .ir_codegen import render_ir_code
+
+        path_ctx: dict[str, Any] = {}
+        if family == "TP":
+            path_ctx.update(_resolve_tp_paths(files, plan))
+        elif family == "FLP" and len(files) >= 3:
+            path_ctx.update(_resolve_flp_paths(files, plan))
+        return render_ir_code(
+            problem_type,
+            schema,
+            data_plan,
+            model_spec or default_model_spec(problem_type),
+            repo_root,
+            path_ctx=path_ctx or None,
+        )
+
     ctx: dict[str, Any] = {
         "repo_root": repo_root.replace("\\", "/"),
         "paths": paths,
@@ -556,6 +580,8 @@ def render_code(
     elif family == "FLP" and len(files) >= 3:
         ctx.update(_resolve_flp_paths(files, plan))
         tpl_src = _FLP_UFLP_TEMPLATE
+    elif family == "Others":
+        tpl_src = _OTHERS_TEMPLATE_LEGACY
     else:
         tpl_src = TEMPLATES.get(family, TEMPLATES["Others"])
 
@@ -573,35 +599,16 @@ print("Optimal objective: 0.0")
 """
 
 
+def gold_model_spec(problem_type: str) -> dict:
+    """Executable model_ir (recipe-based) for gold labels and LLM fallback."""
+    from .ir_codegen import default_model_ir
+
+    return default_model_ir(problem_type)
+
+
 def default_model_spec(problem_type: str) -> dict:
-    """Fallback model_spec when LLM output fails validation."""
-    family = normalize_problem_type(problem_type)
-    specs = {
-        "NRM": {
-            "sense": "maximize",
-            "variables": [{"name": "x", "vtype": "INTEGER", "lb": 0}],
-            "objective": {"expr": "sum(revenue[i]*x[i])"},
-            "constraints": [
-                {"expr": "x[i] <= inventory[i]"},
-                {"expr": "x[i] <= demand[i]"},
-            ],
-        },
-        "TP": {
-            "sense": "minimize",
-            "variables": [{"name": "x", "indices": ["i", "j"], "vtype": "CONTINUOUS", "lb": 0}],
-            "objective": {"expr": "sum(cost[i,j]*x[i,j])"},
-            "constraints": [
-                {"expr": "sum_i x[i,j] >= demand[j]"},
-                {"expr": "sum_j x[i,j] <= supply[i]"},
-            ],
-        },
-    }
-    return specs.get(family, {
-        "sense": "maximize",
-        "variables": [{"name": "x", "vtype": "CONTINUOUS", "lb": 0}],
-        "objective": {"expr": "sum(coeff[i]*x[i])"},
-        "constraints": [],
-    })
+    """Fallback model_spec / model_ir when LLM output fails validation."""
+    return gold_model_spec(problem_type)
 
 
 def example_data_plan(problem_type: str) -> dict:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,9 +15,7 @@ import numpy as np
 # NOTE: do not import pipeline at module top-level — pipeline imports this module.
 
 
-# --------------------------------------------------------------------------- #
 # Data structures
-# --------------------------------------------------------------------------- #
 
 
 @dataclass
@@ -73,9 +72,7 @@ class RetrievalResult:
         }
 
 
-# --------------------------------------------------------------------------- #
 # RRF
-# --------------------------------------------------------------------------- #
 
 
 def reciprocal_rank_fusion(
@@ -100,9 +97,7 @@ def reciprocal_rank_fusion(
     return fused
 
 
-# --------------------------------------------------------------------------- #
 # Embedding index (local sentence-transformers + FAISS, with graceful degrade)
-# --------------------------------------------------------------------------- #
 
 
 class EmbeddingIndex:
@@ -122,6 +117,7 @@ class EmbeddingIndex:
         self._vectors: Optional[np.ndarray] = None
         self._faiss = None
         self._model = None
+        self._model_lock = threading.Lock()
         self.degradation: Optional[str] = None
         self.available = False
 
@@ -149,12 +145,13 @@ class EmbeddingIndex:
     def _lazy_model(self):
         if self._encode_fn is not None:
             return None
-        if self._model is not None:
-            return self._model
-        from sentence_transformers import SentenceTransformer  # noqa: WPS433
+        with self._model_lock:
+            if self._model is not None:
+                return self._model
+            from sentence_transformers import SentenceTransformer  # noqa: WPS433
 
-        self._model = SentenceTransformer(self.model_name)
-        return self._model
+            self._model = SentenceTransformer(self.model_name)
+            return self._model
 
     def _encode(self, texts: List[str]) -> np.ndarray:
         if self._encode_fn is not None:
@@ -255,9 +252,7 @@ class EmbeddingIndex:
         return hits
 
 
-# --------------------------------------------------------------------------- #
 # Cross-encoder reranker
-# --------------------------------------------------------------------------- #
 
 
 class CrossEncoderReranker:
@@ -269,17 +264,19 @@ class CrossEncoderReranker:
         self.model_name = model_name
         self._score_fn = score_fn
         self._model = None
+        self._lock = threading.Lock()
         self.degradation: Optional[str] = None
         self.available = score_fn is not None
 
     def _lazy_model(self):
-        if self._model is not None:
-            return self._model
-        from sentence_transformers import CrossEncoder  # noqa: WPS433
+        with self._lock:
+            if self._model is not None:
+                return self._model
+            from sentence_transformers import CrossEncoder  # noqa: WPS433
 
-        self._model = CrossEncoder(self.model_name)
-        self.available = True
-        return self._model
+            self._model = CrossEncoder(self.model_name)
+            self.available = True
+            return self._model
 
     def rerank(
         self,
@@ -306,7 +303,8 @@ class CrossEncoderReranker:
             else:
                 model = self._lazy_model()
                 pairs = [[query, d] for d in docs]
-                scores = model.predict(pairs).tolist()
+                with self._lock:
+                    scores = model.predict(pairs).tolist()
             ranked = [
                 RetrievalHit(score=float(s), meta=h.meta, source="rerank")
                 for h, s in zip(hits, scores)
@@ -324,9 +322,7 @@ class CrossEncoderReranker:
             return fallback, msg
 
 
-# --------------------------------------------------------------------------- #
 # Hybrid retriever
-# --------------------------------------------------------------------------- #
 
 
 def corpus_text_from_row(row: dict) -> str:
