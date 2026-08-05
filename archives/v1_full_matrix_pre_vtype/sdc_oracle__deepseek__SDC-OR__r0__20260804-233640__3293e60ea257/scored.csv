@@ -1,0 +1,3 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,sdc_oracle__deepseek__SDC-OR__r0__20260804-233640__3293e60ea257,sdc_oracle,deepseek,TP,Others,,ok,913520.1123,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root
+SDC-OR,4,sdc_oracle__deepseek__SDC-OR__r0__20260804-233640__3293e60ea257,sdc_oracle,deepseek,TP,Others,,ok,2710.934184,,0,,,,,,,,ValueError: could not convert string to float: 'demand1',repo_root

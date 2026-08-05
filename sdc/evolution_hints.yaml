@@ -6,29 +6,36 @@ hints:
   - id: classifier.exact_label_v1
     module: classifier
     text: |
-      Be strict: output exactly one type label from the allowed list.
+      Be strict: output exactly one type label from the allowed list on a single line.
     tags: [format]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+
+  - id: classifier.schema_over_query_v1
+    module: classifier
+    text: |
+      Prefer CSV Schema structure (file count, filenames, columns) over Query wording when they conflict.
+    tags: [boundary, schema]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
   - id: classifier.prefer_specific_v1
     module: classifier
     text: |
-      When uncertain between NRM and Others, prefer the more specific standard type.
+      If unsure between a standard type and Others, prefer the standard type that matches the schema.
     tags: [boundary]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
   - id: classifier.uflp_to_flp_v1
     module: classifier
     text: |
-      Label UFLP (uncapacitated facility location) as UFLP or FLP, never Others.
-    tags: [uflp, flp]
+      Classic facility location with fixed costs + demand + transport is UFLP or FLP, never Others.
+    tags: [uflp, flp, schema]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
-  - id: classifier.tp_keywords_v1
+  - id: classifier.tp_three_files_v1
     module: classifier
     text: |
-      If the query mentions supply capacity, customer demand, and transportation cost together, label TP.
-    tags: [tp]
+      Three files for demand, supply/capacity, and transportation cost matrix → label TP.
+    tags: [tp, schema]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
   - id: classifier.no_explanation_v1
@@ -38,25 +45,32 @@ hints:
     tags: [format]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
-  - id: classifier.ap_assignment_v1
+  - id: classifier.ap_matrix_v1
     module: classifier
     text: |
-      Manager/project or agent/task assignment with a cost matrix is AP.
-    tags: [ap]
+      A single agents×tasks / managers×projects cost matrix is AP.
+    tags: [ap, schema]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
-  - id: classifier.nrm_inventory_v1
+  - id: classifier.nrm_columns_v1
     module: classifier
     text: |
-      Revenue/profit with per-item demand and inventory upper bounds is NRM.
-    tags: [nrm]
+      One products table with Revenue/Profit plus Demand and Inventory columns is NRM.
+    tags: [nrm, schema]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+
+  - id: classifier.ra_two_files_v1
+    module: classifier
+    text: |
+      Two files for products/value/resource-use plus a capacity/limit table is RA.
+    tags: [ra, schema]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
   - id: classifier.mixture_others_v1
     module: classifier
     text: |
-      Heterogeneous or non-standard schemas that are not NRM/TP/RA/AP/FLP should be Others (with subtype prefix if known).
-    tags: [others]
+      Only when the schema does not match NRM/TP/RA/AP/FLP patterns, label Others (with subtype if clear).
+    tags: [others, boundary]
     compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
   # --- data_planner ---
@@ -124,10 +138,17 @@ hints:
     tags: [retrieval]
     compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 
+  - id: draft.model_sketch_required_v1
+    module: data_planner_draft
+    text: |
+      Always include model_sketch with sense, variables, and constraints_brief; never omit it.
+    tags: [model_sketch, required]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+
   - id: draft.model_sketch_v1
     module: data_planner_draft
     text: |
-      Include model_sketch.constraints_brief as short role keywords.
+      Keep model_sketch.constraints_brief as short role keywords useful for retrieval.
     tags: [retrieval]
     compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
 

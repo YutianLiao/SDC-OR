@@ -15,14 +15,16 @@ python -m pytest sdc/tests -q
 ## 主要命令
 
 ```bash
-python sdc/run.py run --experiment sdc_full --split test
-python sdc/run.py evolve
-python sdc/run.py run --experiment sdc_evolved --split test
-python sdc/run.py score
+for exp in bare_codegen sdc_oracle sdc_full sdc_full_joint; do
+  python sdc/run.py run --experiment "$exp" --split test --workers 8
+done
+python sdc/run.py evolve --workers 8
+python sdc/run.py run --experiment sdc_evolved --split test --workers 8
+python sdc/run.py score --workers 8
 python sdc/run.py report
 ```
 
-默认实例并发见 `common.max_workers`（可用 `--workers` / `SDC_MAX_WORKERS`）。可用实验、RAG 模式和模型配置均在 `sdc/config.yaml`。产物写入 `runs/`、`reports/` 和 `evolution/`。
+默认实例并发见 `common.max_workers`（可用 `--workers` / `SDC_MAX_WORKERS`）。实验矩阵为 `bare_codegen`、`sdc_oracle`、`sdc_full`、`sdc_full_joint`、`sdc_evolved`；RAG 与模型配置在 `sdc/config.yaml`。产物写入 `runs/`、`reports/` 和 `evolution/`。
 
 ## 目录
 

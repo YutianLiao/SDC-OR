@@ -600,7 +600,7 @@ print("Optimal objective: 0.0")
 
 
 def gold_model_spec(problem_type: str) -> dict:
-    """Executable model_ir (recipe-based) for gold labels and LLM fallback."""
+    """Executable model_ir (recipe-based) used as labeled defaults and LLM fallback."""
     from .ir_codegen import default_model_ir
 
     return default_model_ir(problem_type)

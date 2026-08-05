@@ -24,6 +24,13 @@ paths:
 
 codegen:
   mode: ir_recipes
+  modeler_retries: 2
+  draft_retries: 1
+  # Beat bare on ObjVal: keep IR for standard families; escape to guided bare for Others /
+  # unconstructable IR / codegen failure (Mixture normalizes to Others).
+  hybrid_escape: true
+  escape_on_unconstructable: true
+  escape_on_codegen_fail: true
 
 split:
   train_ratio: 0.6
@@ -94,24 +101,8 @@ experiments:
     joint_plan_model: false
     rag_overrides:
       filter_by_type: false
-  sdc_typed_oracle:
-    description: "表内 Problem Type 路由 + SDC + RAG（原 oracle 上界对照）"
-    use_classification: false
-    use_rag: true
-    use_evolved: false
-    oracle_type: true
-    no_type_routing: false
-    joint_plan_model: false
-  sdc_typed_oracle_joint:
-    description: "Typed oracle + 单次联合 plan+model_ir"
-    use_classification: false
-    use_rag: true
-    use_evolved: false
-    oracle_type: true
-    no_type_routing: false
-    joint_plan_model: true
   sdc_full:
-    description: "BM25 分类 + 完整 SDC + RAG（端到端）"
+    description: "BM25 分类 + 完整 SDC + RAG（端到端，分离 plan/model）"
     use_classification: true
     use_rag: true
     use_evolved: false
@@ -119,7 +110,7 @@ experiments:
     no_type_routing: false
     joint_plan_model: false
   sdc_full_joint:
-    description: "Full 分类 + 联合 plan+model_ir（附录）"
+    description: "分类 + 联合 plan+model_ir（端到端）"
     use_classification: true
     use_rag: true
     use_evolved: false
@@ -134,24 +125,6 @@ experiments:
     oracle_type: false
     no_type_routing: false
     joint_plan_model: false
-  codegen_legacy:
-    description: "Typed oracle + legacy hard templates（IR 消融对照）"
-    use_classification: false
-    use_rag: true
-    use_evolved: false
-    oracle_type: true
-    no_type_routing: false
-    joint_plan_model: false
-    codegen_mode: legacy_template
-  codegen_ir:
-    description: "Typed oracle + IR recipes Codegen（IR 消融）"
-    use_classification: false
-    use_rag: true
-    use_evolved: false
-    oracle_type: true
-    no_type_routing: false
-    joint_plan_model: false
-    codegen_mode: ir_recipes
 
 model_profiles:
   deepseek:
@@ -191,10 +164,31 @@ model_profiles:
 prompts:
   classifier: |
     You classify operations-research benchmark instances.
-    Given the user query and optional retrieved similar examples, output ONLY the problem type label.
-    Allowed types: NRM, RA, TP, AP, FLP, UFLP, or Others (prefix with "Others -" for subtypes).
-    Note: UFLP (uncapacitated facility location) should be labeled UFLP or FLP.
-    Reply with a single line: the exact type string, no explanation.
+    Use BOTH the Query and the CSV Schema (file count, filenames, columns).
+    Retrieved examples are hints only; Query + Schema are authoritative.
+    Output ONLY one label on a single line. No explanation.
+
+    Allowed labels: NRM, RA, TP, AP, FLP, UFLP, Others
+    (Others may use "Others -<subtype>" if clear.)
+
+    File-structure cues (strong signals):
+    - TP: typically 3 files — demand, supply/capacity, transportation cost matrix
+    - RA: typically 2 files — products/value/resource-use + capacity/limit
+    - AP: typically 1 cost matrix (agents×tasks / managers×projects)
+    - NRM: typically 1 products table with Revenue/Profit + Demand + Inventory columns
+    - FLP/UFLP: fixed facility costs + customer demand + service/transport costs
+      (often 2–3 files; label UFLP or FLP, never Others for classic facility location)
+    - Others: schemas that do not match the patterns above (Mixture / knapsack / custom)
+
+    Query cues (use with schema, not alone):
+    - TP: supply + demand + transportation cost together
+    - AP: assignment of managers/projects or agents/tasks with a cost matrix
+    - NRM: maximize revenue/profit with per-item demand and inventory bounds
+    - RA: allocate limited resources across products/activities
+
+    Conflict rule:
+    - If Query wording conflicts with file count/columns, prefer Schema structure.
+    - If unsure between a standard type and Others, prefer the standard type.
 
   data_planner: |
     You are a data planner for schema-driven optimization code generation.
@@ -206,7 +200,7 @@ prompts:
     You produce a DRAFT data_plan for retrieval (Generate-then-Retrieve).
     Given query, CSV schema, and problem type — WITHOUT retrieved examples —
     output STRICT JSON data_plan (problem_type, tables, bindings, optional row_filter).
-    You may also include model_sketch: {sense, variables, constraints_brief}.
+    You MUST include model_sketch: {sense, variables, constraints_brief}.
     Prefer real column names from the schema. The draft may be imperfect; it is only used to retrieve similar structures.
     Never invent numeric arrays or paste CSV values.
 
@@ -221,9 +215,11 @@ prompts:
     You are an optimization model_ir writer for schema-driven codegen.
     Given query and validated data_plan, output STRICT JSON model_ir:
       sense, variables[{name,vtype,...}], objective{coeff_binding}, constraints[{recipe,...}].
-    Allowed recipes ONLY: per_index_ub, weighted_sum_le, sum_le,
-      transport_demand_ge, transport_supply_le, assign_row_le, assign_col_eq,
-      facility_demand_ge, facility_link.
+    variables[].vtype MUST be CONTINUOUS, INTEGER, or BINARY (uppercase).
+    Allowed recipes ONLY: per_index_ub, weighted_sum_le, weighted_sum_ge, sum_le, sum_eq,
+      cardinality_eq, shift_cover_ge, transport_demand_ge, transport_supply_le,
+      assign_row_le, assign_col_eq, facility_demand_ge, facility_link.
+    Multiple weighted_sum_le/ge constraints are allowed for multi-resource limits.
     Reference only binding ids from data_plan. No Python code, no numeric literals from CSV,
     no free-form constraint expr strings.
 
@@ -243,7 +239,9 @@ prompts:
   bare_codegen: |
     You are an expert Gurobi/Python optimizer.
     Given the user query and CSV schema, write a complete standalone Python script that:
-    - uses pandas.read_csv for all listed files
+    - uses pandas.read_csv for all listed files (paths relative to the repo root as given)
     - builds and solves a gurobipy model
     - prints "Optimal objective: {m.ObjVal}"
+    If a data_plan / model_sketch / structure examples are provided, treat them as hints only;
+    Query + Schema remain authoritative when they conflict.
     Output ONLY executable Python inside a ```python fence.

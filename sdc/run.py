@@ -461,6 +461,15 @@ def cmd_run(args) -> None:
                     joint_plan_model=bool(flags.get("joint_plan_model")),
                     codegen_mode=codegen_mode,
                     filter_by_type=bool(filter_by_type) if filter_by_type is not None else None,
+                    max_modeler_retries=int(cfg.get("codegen", {}).get("modeler_retries", 2)),
+                    draft_retries=int(cfg.get("codegen", {}).get("draft_retries", 1)),
+                    hybrid_escape=bool(cfg.get("codegen", {}).get("hybrid_escape", True)),
+                    escape_on_unconstructable=bool(
+                        cfg.get("codegen", {}).get("escape_on_unconstructable", True)
+                    ),
+                    escape_on_codegen_fail=bool(
+                        cfg.get("codegen", {}).get("escape_on_codegen_fail", True)
+                    ),
                 )
         except Exception as e:  # noqa: BLE001
             if never_abort:
@@ -652,13 +661,9 @@ def cmd_report(args) -> None:
     experiments = [
         "bare_codegen",
         "sdc_oracle",
-        "sdc_typed_oracle",
-        "sdc_typed_oracle_joint",
         "sdc_full",
         "sdc_full_joint",
         "sdc_evolved",
-        "codegen_legacy",
-        "codegen_ir",
     ]
     overview_rows = []
     by_type_rows = []
@@ -683,6 +688,31 @@ def cmd_report(args) -> None:
             continue
         sdf = pd.read_csv(scored)
         n = len(sdf)
+        # Stage observability from instances.jsonl extras
+        retry_ok = fb_modeler = fb_ir = uncons = 0
+        inst_n = 0
+        inst_path = run_dir / "instances.jsonl"
+        if inst_path.is_file():
+            for line in inst_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:  # noqa: BLE001
+                    continue
+                inst_n += 1
+                if d.get("extra_modeler_retry_ok"):
+                    retry_ok += 1
+                fbs = d.get("extra_stage_fallbacks") or []
+                if not isinstance(fbs, list):
+                    fbs = []
+                if "modeler_fallback" in fbs or d.get("extra_modeler_fallback"):
+                    fb_modeler += 1
+                if "ir_fallback" in fbs or d.get("extra_ir_fallback"):
+                    fb_ir += 1
+                if d.get("extra_ir_unconstructable"):
+                    uncons += 1
+        denom = inst_n or n or 1
         correct = int(sdf["correct_optimal"].fillna(False).astype(bool).sum()) if "correct_optimal" in sdf.columns else 0
         overview_rows.append({
             "experiment": exp,
@@ -691,6 +721,10 @@ def cmd_report(args) -> None:
             "n_correct": correct,
             "accuracy": correct / n if n else 0,
             "plan_invalid_rate": sdf.get("plan_invalid", pd.Series([False]*n)).astype(bool).mean() if n else 0,
+            "modeler_retry_ok_rate": retry_ok / denom,
+            "modeler_fallback_rate": fb_modeler / denom,
+            "ir_fallback_rate": fb_ir / denom,
+            "ir_unconstructable_rate": uncons / denom,
         })
         if "gold_type" in sdf.columns:
             from sdc.templates import normalize_problem_type as _norm_type
@@ -806,10 +840,10 @@ def cmd_report(args) -> None:
         md_lines.append("(no runs)\n")
     (reports_dir / "final_overview.md").write_text("\n".join(md_lines), encoding="utf-8")
 
-    # Ablation planner/modeler if both arms present
+    # Ablation: separated vs joint plan/modeler
     try:
         abl_rows = []
-        for exp in ("sdc_typed_oracle", "sdc_typed_oracle_joint", "sdc_full", "sdc_full_joint"):
+        for exp in ("sdc_full", "sdc_full_joint"):
             for r in overview_rows:
                 if r.get("experiment") == exp:
                     abl_rows.append(r)
@@ -883,13 +917,9 @@ def cmd_rag_survey(args) -> None:
 EXPERIMENT_CHOICES = [
     "bare_codegen",
     "sdc_oracle",
-    "sdc_typed_oracle",
-    "sdc_typed_oracle_joint",
     "sdc_full",
     "sdc_full_joint",
     "sdc_evolved",
-    "codegen_legacy",
-    "codegen_ir",
 ]
 
 

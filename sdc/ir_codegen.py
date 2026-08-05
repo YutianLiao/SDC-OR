@@ -12,7 +12,11 @@ from jinja2 import Environment, BaseLoader, select_autoescape
 KNOWN_RECIPES = frozenset({
     "per_index_ub",
     "weighted_sum_le",
+    "weighted_sum_ge",
     "sum_le",
+    "sum_eq",
+    "cardinality_eq",
+    "shift_cover_ge",
     "transport_demand_ge",
     "transport_supply_le",
     "assign_row_le",
@@ -24,7 +28,11 @@ KNOWN_RECIPES = frozenset({
 RECIPE_DOCS = {
     "per_index_ub": "x[i] <= ub_binding[i] for each i (needs ub binding name)",
     "weighted_sum_le": "sum(w[i]*x[i]) <= limit (weight binding + optional limit_binding or limit_value)",
+    "weighted_sum_ge": "sum(w[i]*x[i]) >= limit (weight binding + optional limit_binding or limit_value)",
     "sum_le": "sum(x[i]) <= limit_value",
+    "sum_eq": "sum(x[i]) == limit_value",
+    "cardinality_eq": "sum(x[i]) == k (binary/integer selection of exactly k)",
+    "shift_cover_ge": "for each demand index t: sum overlapping shift vars >= demand[t]",
     "transport_demand_ge": "sum_i x[i,j] >= demand[j]",
     "transport_supply_le": "sum_j x[i,j] <= supply[i]",
     "assign_row_le": "sum_j x[i,j] <= 1 for each agent i",
@@ -32,6 +40,51 @@ RECIPE_DOCS = {
     "facility_demand_ge": "sum_i x[i,j] >= demand[j]",
     "facility_link": "x[i,j] <= demand[j]*y[i]",
 }
+
+_VTYPE_ALIASES = {
+    "CONTINUOUS": "CONTINUOUS",
+    "CONTINUOUS".lower(): "CONTINUOUS",
+    "C": "CONTINUOUS",
+    "CONT": "CONTINUOUS",
+    "FLOAT": "CONTINUOUS",
+    "REAL": "CONTINUOUS",
+    "INTEGER": "INTEGER",
+    "INTEGER".lower(): "INTEGER",
+    "INT": "INTEGER",
+    "I": "INTEGER",
+    "BINARY": "BINARY",
+    "BINARY".lower(): "BINARY",
+    "BIN": "BINARY",
+    "BOOL": "BINARY",
+    "BOOLEAN": "BINARY",
+    "B": "BINARY",
+}
+
+
+def canonicalize_vtype(raw: Any, default: str = "CONTINUOUS") -> str:
+    """Map LLM/alias vtypes to GRB-safe CONTINUOUS|INTEGER|BINARY."""
+    fallback = default if default in ("CONTINUOUS", "INTEGER", "BINARY") else "CONTINUOUS"
+    if raw is None:
+        return fallback
+    key = str(raw).strip()
+    if not key:
+        return fallback
+    mapped = _VTYPE_ALIASES.get(key) or _VTYPE_ALIASES.get(key.upper()) or _VTYPE_ALIASES.get(key.lower())
+    return mapped or fallback
+
+
+def _grb_vtype_filter(raw: Any, default: str = "CONTINUOUS") -> str:
+    """Jinja filter: emit a safe GRB attribute name (never lowercase)."""
+    return canonicalize_vtype(raw, default=default)
+
+
+_ENV = Environment(
+    loader=BaseLoader(),
+    autoescape=select_autoescape(default=False),
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+_ENV.filters["grb_vtype"] = _grb_vtype_filter
 
 MODEL_IR_SCHEMA: Dict[str, Any] = {
     "type": "object",
@@ -79,13 +132,6 @@ MODEL_IR_SCHEMA: Dict[str, Any] = {
     },
 }
 
-_ENV = Environment(
-    loader=BaseLoader(),
-    autoescape=select_autoescape(default=False),
-    trim_blocks=True,
-    lstrip_blocks=True,
-)
-
 _HEADER = """#!/usr/bin/env python3
 import os
 import sys
@@ -123,11 +169,16 @@ coeff = df[{{ bindings[obj_b].column | tojson }}].astype(float).values
 {% if c.get('limit_binding') and bindings.get(c.limit_binding) %}
 _limit_{{ loop.index0 }} = float(df[{{ bindings[c.limit_binding].column | tojson }}].iloc[0])
 {% endif %}
+{% elif c.recipe == 'weighted_sum_ge' and c.get('weight_binding') and bindings.get(c.weight_binding) %}
+{{ c.weight_binding }} = df[{{ bindings[c.weight_binding].column | tojson }}].astype(float).values
+{% if c.get('limit_binding') and bindings.get(c.limit_binding) %}
+_limit_{{ loop.index0 }} = float(df[{{ bindings[c.limit_binding].column | tojson }}].iloc[0])
+{% endif %}
 {% endif %}
 {% endfor %}
 
 m = gp.Model("nrm_ir")
-_vtype = GRB.{{ ir.variables[0].get('vtype', 'INTEGER') }}
+_vtype = GRB.{{ (ir.variables[0].get('vtype', 'INTEGER') if ir.variables else 'INTEGER') | grb_vtype('INTEGER') }}
 x = m.addVars(n, vtype=_vtype, lb={{ ir.variables[0].get('lb', 0) }}, name="x")
 {% if ir.sense == 'minimize' %}
 m.setObjective(gp.quicksum(coeff[i] * x[i] for i in range(n)), GRB.MINIMIZE)
@@ -144,8 +195,16 @@ m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) <= _
 {% else %}
 m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) <= {{ c.get('limit_value', 0) }}, name="wsum_{{ loop.index0 }}")
 {% endif %}
+{% elif c.recipe == 'weighted_sum_ge' and c.get('weight_binding') %}
+{% if c.get('limit_binding') %}
+m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) >= _limit_{{ loop.index0 }}, name="wsum_ge_{{ loop.index0 }}")
+{% else %}
+m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) >= {{ c.get('limit_value', 0) }}, name="wsum_ge_{{ loop.index0 }}")
+{% endif %}
 {% elif c.recipe == 'sum_le' %}
 m.addConstr(gp.quicksum(x[i] for i in range(n)) <= {{ c.get('limit_value', 0) }}, name="sum_le_{{ loop.index0 }}")
+{% elif c.recipe in ('sum_eq', 'cardinality_eq') %}
+m.addConstr(gp.quicksum(x[i] for i in range(n)) == {{ c.get('limit_value', 0) }}, name="sum_eq_{{ loop.index0 }}")
 {% endif %}
 {% endfor %}
 m.setParam("OutputFlag", 0)
@@ -199,7 +258,7 @@ coeff = numeric.iloc[:, 0].astype(float).values if not numeric.empty else [0.0] 
 
 m = gp.Model("generic_ir")
 {% set vt = (ir.variables[0].get('vtype', 'CONTINUOUS') if ir.variables else 'CONTINUOUS') %}
-_vtype = GRB.{{ vt }}
+_vtype = GRB.{{ vt | grb_vtype }}
 x = m.addVars(n, lb={{ (ir.variables[0].get('lb', 0) if ir.variables else 0) }}, vtype=_vtype, name="x")
 {% if ir.sense == 'minimize' %}
 m.setObjective(gp.quicksum(coeff[i] * x[i] for i in range(n)), GRB.MINIMIZE)
@@ -218,8 +277,29 @@ m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) <= _
 {% set lim_v = c.get('limit_value', 0) %}
 m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) <= float({{ lim_v if lim_v is not none else 0 }}), name="wsum_{{ loop.index0 }}")
 {% endif %}
+{% elif c.recipe == 'weighted_sum_ge' and c.get('weight_binding') %}
+{% if c.get('limit_binding') and bindings.get(c.limit_binding) %}
+_lim{{ loop.index0 }} = float(df{{ bindings[c.limit_binding].get('file_index', 0) }}[{{ bindings[c.limit_binding].column | tojson }}].iloc[0])
+m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) >= _lim{{ loop.index0 }}, name="wsum_ge_{{ loop.index0 }}")
+{% else %}
+{% set lim_v = c.get('limit_value', 0) %}
+m.addConstr(gp.quicksum({{ c.weight_binding }}[i] * x[i] for i in range(n)) >= float({{ lim_v if lim_v is not none else 0 }}), name="wsum_ge_{{ loop.index0 }}")
+{% endif %}
 {% elif c.recipe == 'sum_le' %}
 m.addConstr(gp.quicksum(x[i] for i in range(n)) <= {{ c.get('limit_value', 0) }}, name="sum_le_{{ loop.index0 }}")
+{% elif c.recipe in ('sum_eq', 'cardinality_eq') %}
+m.addConstr(gp.quicksum(x[i] for i in range(n)) == {{ c.get('limit_value', 0) }}, name="sum_eq_{{ loop.index0 }}")
+{% elif c.recipe == 'shift_cover_ge' and c.get('demand_binding') and c.get('cover_binding') %}
+# Row-wise cover: each demand row t covered by shifts indicated in cover matrix binding
+_demand = {{ c.demand_binding }}
+_cover = {{ c.cover_binding }}
+_n_t = len(_demand) if hasattr(_demand, '__len__') else n
+for t in range(min(_n_t, n if hasattr(_cover, '__len__') else _n_t)):
+    m.addConstr(
+        gp.quicksum(float(_cover[t][i] if hasattr(_cover[t], '__len__') else _cover[i]) * x[i] for i in range(n))
+        >= float(_demand[t]),
+        name="cover_%d" % t,
+    )
 {% endif %}
 {% endfor %}
 m.setParam("OutputFlag", 0)
@@ -279,7 +359,7 @@ for si, s in enumerate(sources):
 
 m = gp.Model("tp_ir")
 {% set vt = (ir.variables[0].get('vtype', 'CONTINUOUS') if ir.variables else 'CONTINUOUS') %}
-x = m.addVars(n_s, n_c, lb=0, vtype=GRB.{{ vt }}, name="x")
+x = m.addVars(n_s, n_c, lb=0, vtype=GRB.{{ vt | grb_vtype }}, name="x")
 {% if ir.sense == 'maximize' %}
 m.setObjective(gp.quicksum(cost[i, j] * x[i, j] for i in range(n_s) for j in range(n_c)), GRB.MAXIMIZE)
 {% else %}
@@ -302,6 +382,8 @@ else:
     print(f"Solver status: {m.Status}")
     sys.exit(1)
 """
+
+
 
 _AP_IR_TEMPLATE = _HEADER + """
 # AP — IR-driven assignment
@@ -556,6 +638,25 @@ def normalize_model_ir(spec: Optional[dict], problem_type: str = "") -> dict:
     out["constraints"] = new_constraints
     out.setdefault("sense", default_model_ir(problem_type)["sense"])
     out.setdefault("variables", default_model_ir(problem_type)["variables"])
+    # Enforce GRB-safe vtype enums (LLM often emits lowercase "continuous").
+    defaults = default_model_ir(problem_type)
+    default_vars = defaults.get("variables") or [{"vtype": "CONTINUOUS"}]
+    fixed_vars: List[dict] = []
+    for i, var in enumerate(out.get("variables") or []):
+        if not isinstance(var, dict):
+            continue
+        v = dict(var)
+        fallback = "CONTINUOUS"
+        if i < len(default_vars) and isinstance(default_vars[i], dict):
+            fallback = str(default_vars[i].get("vtype") or "CONTINUOUS")
+        v["vtype"] = canonicalize_vtype(v.get("vtype"), default=fallback)
+        fixed_vars.append(v)
+    if not fixed_vars:
+        fixed_vars = json.loads(json.dumps(default_vars))
+    out["variables"] = fixed_vars
+    sense = str(out.get("sense") or "").strip().lower()
+    if sense in ("minimize", "maximize"):
+        out["sense"] = sense
     return out
 
 
@@ -594,10 +695,19 @@ def verify_model_ir(
         if recipe not in KNOWN_RECIPES:
             errors.append(f"constraints[{i}]: unknown recipe '{recipe}'")
             continue
-        for key in ("ub_binding", "weight_binding", "limit_binding"):
+        for key in ("ub_binding", "weight_binding", "limit_binding", "demand_binding", "cover_binding"):
             bname = c.get(key)
             if bname and bname not in bindings:
                 errors.append(f"constraints[{i}].{key} '{bname}' not in data_plan.bindings")
+        if recipe in ("weighted_sum_le", "weighted_sum_ge") and not c.get("weight_binding"):
+            errors.append(f"constraints[{i}]: {recipe} requires weight_binding")
+        if recipe in ("sum_eq", "cardinality_eq", "sum_le") and c.get("limit_value") is None and not c.get("limit_binding"):
+            if recipe != "sum_le" or c.get("limit_value") is None:
+                # sum_le may use 0; cardinality/sum_eq should declare a limit
+                if recipe in ("sum_eq", "cardinality_eq") and c.get("limit_value") is None:
+                    errors.append(f"constraints[{i}]: {recipe} requires limit_value")
+        if recipe == "shift_cover_ge" and not (c.get("demand_binding") and c.get("cover_binding")):
+            errors.append(f"constraints[{i}]: shift_cover_ge requires demand_binding and cover_binding")
     return (len(errors) == 0), errors
 
 

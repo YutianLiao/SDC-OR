@@ -1,0 +1,2 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,sdc_typed_oracle_joint__deepseek__SDC-OR__r0__20260804-233641__70c1548bb589,sdc_typed_oracle_joint,deepseek,TP,TP,,ok,913520.1123,913520.1122932937,1,,2,144,24,288,False,0.0015721321105957031,,repo_root

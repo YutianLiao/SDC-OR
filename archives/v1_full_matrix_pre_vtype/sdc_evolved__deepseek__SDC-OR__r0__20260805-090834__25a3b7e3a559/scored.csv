@@ -1,0 +1,36 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,TP,TP,,ok,913520.1123,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'continuous',repo_root
+SDC-OR,4,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,TP,TP,,ok,2710.934184,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'continuous',repo_root
+SDC-OR,5,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,TP,TP,,ok,6340.972287,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'Continuous',repo_root
+SDC-OR,16,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,2015.08,,0,,,,,,,,GurobiError: Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information,repo_root
+SDC-OR,17,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,782819438.6,8950345073.95,0,,2.0,12.0,24.0,24.0,True,0.0004069805145263672,,repo_root
+SDC-OR,18,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,7123134.69,68792914.50999999,0,,2.0,19.0,38.0,38.0,True,0.00039315223693847656,,repo_root
+SDC-OR,27,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,285816.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,28,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,5090631.58,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,29,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,34856.76,,0,,,,,,,,GurobiError: Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information,repo_root
+SDC-OR,30,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,67016511.28,67016511.28,1,,2.0,40.0,80.0,80.0,True,0.0007760524749755859,,repo_root
+SDC-OR,32,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,NRM,NRM,,ok,195506188.0,2298421012.7599998,0,,2.0,12.0,24.0,24.0,True,0.0003859996795654297,,repo_root
+SDC-OR,39,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,74260.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,41,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,81918.0,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,42,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,13570.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,53,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,98670.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,54,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,27088640.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,55,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,55642671.0,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,56,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,RA,RA,,ok,12502.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,58,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,UFLP,FLP,,ok,1860000000000.0,1862205008776.5698,0,,2.0,80.0,81.0,216.0,True,0.003957986831665039,,repo_root
+SDC-OR,61,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,UFLP,FLP,,ok,172612.46,,0,,,,,,,,timeout after 300.0s,repo_root
+SDC-OR,62,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,UFLP,FLP,,ok,778095.44,778095.4400000001,1,,2.0,56.0,56.0,147.0,True,0.01151895523071289,,repo_root
+SDC-OR,73,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Workforce scheduling,Others,,ok,25.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,76,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Knapsack,Others,,ok,133.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'B',repo_root
+SDC-OR,77,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Mixture,RA,,ok,152.76,,0,,,,,,,,ValueError: could not convert string to float: 'coal',repo_root
+SDC-OR,78,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,UFLP,FLP,,ok,2965.0,1235.0,0,,2.0,135.0,128.0,360.0,True,0.009521961212158203,,repo_root
+SDC-OR,80,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Diet problem,NRM,,ok,3.91,,0,,,,,,,,NameError: name 'inventory_ub' is not defined,repo_root
+SDC-OR,82,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Mixture,AP,,ok,34.0,,0,,,,,,,,GurobiError: Element 0 of a double array is Nan or Inf.,repo_root
+SDC-OR,83,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Parallel-machine scheduling,Others,,ok,22.85,,0,,,,,,,,ValueError: could not convert string to float: 'BI',repo_root
+SDC-OR,84,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Traveling Salesman Problem,NRM,,ok,419.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'B',repo_root
+SDC-OR,87,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,UFLP,FLP,,ok,150992.5,,0,,,,,,,,ValueError: could not convert string to float: 'F1',repo_root
+SDC-OR,92,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,AP,AP,,ok,1577.6,1577.6,1,,2.0,144.0,24.0,288.0,True,0.011008977890014648,,repo_root
+SDC-OR,93,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Mixture,Others,,ok,0.6,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,94,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Mixture,RA,,ok,1344480.0,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,95,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Mixture,TP,,ok,5044.0,3021.05,0,,2.0,62.0,33.0,124.0,False,0.0017619132995605469,,repo_root
+SDC-OR,99,sdc_evolved__deepseek__SDC-OR__r0__20260805-090834__25a3b7e3a559,sdc_evolved,deepseek,Others -Flexible flow shop scheduling,Others,,ok,1382200.722,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root

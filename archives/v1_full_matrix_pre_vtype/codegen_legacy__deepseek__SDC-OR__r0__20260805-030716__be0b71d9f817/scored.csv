@@ -1,0 +1,36 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,TP,TP,,ok,913520.1123,913520.1122932937,1,,2.0,144.0,24.0,288.0,False,0.0018310546875,,repo_root
+SDC-OR,4,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,TP,TP,,ok,2710.934184,2710.9341837593297,1,,2.0,64.0,16.0,128.0,False,0.0017001628875732422,,repo_root
+SDC-OR,5,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,TP,TP,,ok,6340.972287,6340.972286592268,1,,2.0,100.0,20.0,200.0,False,0.0027930736541748047,,repo_root
+SDC-OR,16,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,2015.08,,0,,,,,,,,GurobiError: Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information,repo_root
+SDC-OR,17,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,782819438.6,8950345073.95,0,,2.0,12.0,24.0,24.0,True,0.0006771087646484375,,repo_root
+SDC-OR,18,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,7123134.69,68792914.50999999,0,,2.0,19.0,38.0,38.0,True,0.0008931159973144531,,repo_root
+SDC-OR,27,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,285816.0,285816.0,1,,2.0,24.0,48.0,48.0,True,0.0003979206085205078,,repo_root
+SDC-OR,28,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,5090631.58,54382997.15000002,0,,2.0,194.0,388.0,388.0,True,0.0006301403045654297,,repo_root
+SDC-OR,29,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,34856.76,,0,,,,,,,,GurobiError: Model too large for size-limited license; visit https://gurobi.com/unrestricted for more information,repo_root
+SDC-OR,30,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,67016511.28,67016511.28,1,,2.0,40.0,80.0,80.0,True,0.00040793418884277344,,repo_root
+SDC-OR,32,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,NRM,NRM,,ok,195506188.0,2298421012.7599998,0,,2.0,12.0,24.0,24.0,True,0.00040793418884277344,,repo_root
+SDC-OR,39,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,74260.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,41,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,81918.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,42,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,13570.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,53,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,98670.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,54,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,27088640.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,55,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,55642671.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,56,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,RA,RA,,ok,12502.0,,0,,,,,,,,KeyError: 'Value',repo_root
+SDC-OR,58,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,UFLP,FLP,,ok,1860000000000.0,1862205008776.5698,0,,2.0,80.0,81.0,216.0,True,0.004081010818481445,,repo_root
+SDC-OR,61,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,UFLP,FLP,,ok,172612.46,172612.46,1,,2.0,30.0,30.0,75.0,True,0.009274959564208984,,repo_root
+SDC-OR,62,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,UFLP,FLP,,ok,778095.44,778095.4400000001,1,,2.0,56.0,56.0,147.0,True,0.011228799819946289,,repo_root
+SDC-OR,73,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Workforce scheduling,Others,,ok,25.0,0.0,0,,2.0,48.0,0.0,0.0,False,0.001360177993774414,,repo_root
+SDC-OR,76,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Knapsack,Others,,ok,133.0,135.0,0,,2.0,140.0,1.0,140.0,False,0.0017940998077392578,,repo_root
+SDC-OR,77,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Mixture,Others,,ok,152.76,0.0,0,,2.0,131.0,0.0,0.0,False,0.0015180110931396484,,repo_root
+SDC-OR,78,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,UFLP,FLP,,ok,2965.0,1235.0,0,,2.0,135.0,128.0,360.0,True,0.006726980209350586,,repo_root
+SDC-OR,80,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Diet problem,Others,,ok,3.91,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,82,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Mixture,Others,,ok,34.0,,0,,,,,,,,ValueError: could not convert string to float: 'Worker',repo_root
+SDC-OR,83,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Parallel-machine scheduling,Others,,ok,22.85,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,84,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Traveling Salesman Problem,Others,,ok,419.0,0.0,0,,2.0,15.0,0.0,0.0,False,0.0007109642028808594,,repo_root
+SDC-OR,87,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,UFLP,FLP,,ok,150992.5,,0,,,,,,,,KeyError: 'demand',repo_root
+SDC-OR,92,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,AP,AP,,ok,1577.6,1577.6,1,,2.0,144.0,24.0,288.0,True,0.009844064712524414,,repo_root
+SDC-OR,93,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Mixture,Others,,ok,0.6,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,94,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Mixture,Others,,ok,1344480.0,,0,,,,,,,,ValueError: could not convert string to float: 'LaborHours',repo_root
+SDC-OR,95,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Mixture,Others,,ok,5044.0,,0,,,,,,,,ValueError: could not convert string to float: 'N01',repo_root
+SDC-OR,99,codegen_legacy__deepseek__SDC-OR__r0__20260805-030716__be0b71d9f817,codegen_legacy,deepseek,Others -Flexible flow shop scheduling,Others,,ok,1382200.722,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root

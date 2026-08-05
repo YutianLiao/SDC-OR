@@ -66,7 +66,7 @@ Benchmark 一行
 | `Dataset_address` | 一个或多个 CSV 相对路径（换行分隔） |
 | `Problem Type` | 基准题型标签 |
 | `Label-objective` | 最优目标值真值（浮点/整数） |
-| `Label-model` | 金标结构 JSON（含 `data_plan`、`model_spec`） |
+| `Label-model` | 基准标注结构 JSON（含 `data_plan`、`model_spec`） |
 
 题型分布（当前文件）：NRM 25、RA 22、Mixture 18、UFLP 14、TP 9、AP 5，其余为 `Others -...` 子类。
 
@@ -88,7 +88,7 @@ transportation cost ... "transportation_costs.csv" ... minimizing the
 total transportation cost.
 ```
 
-金标 `Label-model` 里的 `data_plan`（结构，不是数值）：
+基准标注 `Label-model` 里的 `data_plan`（结构，不是数值）：
 
 ```json
 {
@@ -114,7 +114,7 @@ total transportation cost.
 - `role` 是语义角色（需求表 / 供给表 / 成本表）；
 - `bindings` 把抽象量（demand、supply、cost）绑到真实列名。
 
-金标里的 `model_spec` 仍可能用自然语言式 `expr`（人工标注习惯）。**运行时默认路径不会执行这些自由文本**，而是转成/生成闭集 `recipe`（见第 7 节）。
+基准标注里的 `model_spec` 仍可能用自然语言式 `expr`（人工标注习惯）。**运行时默认路径不会执行这些自由文本**，而是转成/生成闭集 `recipe`（见第 7 节）。
 
 ### 2.2 真实案例 B：收益管理 NRM（单表）
 
@@ -132,7 +132,7 @@ Adams Group_service,1003.56,10,80
 Anderson-Leach_against,549.92,6,40
 ```
 
-金标 bindings 会指向 `Revenue` / `Demand` / `Initial Inventory`。LLM 在 prompt 里只看到列名和 head(3)，不会看到全部 70+ 行；生成代码里才 `pd.read_csv(...)` 读全表。
+基准标注 bindings 会指向 `Revenue` / `Demand` / `Initial Inventory`。LLM 在 prompt 里只看到列名和 head(3)，不会看到全部 70+ 行；生成代码里才 `pd.read_csv(...)` 读全表。
 
 ### 2.3 真实案例 C：资源分配 RA（两表）
 
@@ -443,14 +443,19 @@ Refine 的 prompt 明确：
 | recipe | 数学含义 | 典型题型 |
 |---|---|---|
 | `per_index_ub` | `x[i] ≤ u[i]` | NRM inventory/demand |
-| `weighted_sum_le` | `Σ w[i]x[i] ≤ L` | RA 资源 |
+| `weighted_sum_le` | `Σ w[i]x[i] ≤ L` | RA / 多资源产能 |
+| `weighted_sum_ge` | `Σ w[i]x[i] ≥ L` | 营养/需求下界 |
 | `sum_le` | `Σ x[i] ≤ L` | 总量上界 |
+| `sum_eq` / `cardinality_eq` | `Σ x[i] = k` | 恰选 k |
+| `shift_cover_ge` | 班次覆盖需求 | Others 排班 |
 | `transport_demand_ge` | `Σᵢ x[i,j] ≥ d[j]` | TP |
 | `transport_supply_le` | `Σⱼ x[i,j] ≤ s[i]` | TP |
 | `assign_row_le` | `Σⱼ x[i,j] ≤ 1` | AP |
 | `assign_col_eq` | `Σᵢ x[i,j] = 1` | AP |
 | `facility_demand_ge` | `Σᵢ x[i,j] ≥ d[j]` | FLP |
 | `facility_link` | `x[i,j] ≤ d[j]·y[i]` | FLP |
+
+执行契约：`variables[].vtype` 必须为 `CONTINUOUS` / `INTEGER` / `BINARY`（渲染前会规范化大小写与别名）。Modeler 在 schema/IR 校验失败时会把错误反馈进 prompt 并重试（`codegen.modeler_retries`，默认 2）；用尽后才规则兜底。
 
 ### 7.2 NRM 默认 IR 示例
 
@@ -469,7 +474,7 @@ Refine 的 prompt 明确：
 渲染时：从 `data_plan.bindings["obj_coeff"]` 找到 `Revenue` 列，读 CSV，构造 `m.setObjective(...)`；两个 `per_index_ub` 分别变成库存上界与需求上界约束。  
 `verify_model_ir()` 检查 sense、变量非空、recipe 名合法、以及所有 `*_binding` 都能在 plan 里解析。
 
-### 7.3 金标 `expr` 与运行时 `recipe` 的关系
+### 7.3 基准标注 `expr` 与运行时 `recipe` 的关系
 
 基准 `Label-model.model_spec` 常写：
 
@@ -509,18 +514,19 @@ Others 没有稳定模板。系统根据已有 binding 拼约束：有 `capacity
 |---|---|---|---|---|
 | `bare_codegen` | 无 | — | 无 | LLM 直接写完整 Python |
 | `sdc_oracle` | 无 | 强制 Others | 全 Train | 分离 |
-| `sdc_typed_oracle` | 无 | gold | 按型 | 分离 |
-| `sdc_typed_oracle_joint` | 无 | gold | 按型 | 一次联合输出 plan+IR |
-| `sdc_full` | 有 | 预测 | 按型 | 分离（主结果） |
-| `sdc_full_joint` | 有 | 预测 | 按型 | 联合 |
+| `sdc_full` | 有 | 预测 | 按型 | 分离（全流程） |
+| `sdc_full_joint` | 有 | 预测 | 按型 | 一次联合输出 plan+IR |
 | `sdc_evolved` | 有 | 预测 | **加载 evolve 产物** | 分离 |
-| `codegen_legacy` / `codegen_ir` | 无 | gold | 按型 | 硬模板 vs recipe IR 消融 |
 
-常用命令：
+推荐完整评测：
 
 ```bash
-python sdc/run.py run --experiment sdc_full --split test
-python sdc/run.py score
+for exp in bare_codegen sdc_oracle sdc_full sdc_full_joint; do
+  python sdc/run.py run --experiment "$exp" --split test --workers 8
+done
+python sdc/run.py evolve --workers 8
+python sdc/run.py run --experiment sdc_evolved --split test --workers 8
+python sdc/run.py score --workers 8
 python sdc/run.py report
 ```
 
@@ -691,7 +697,7 @@ EI = (μ - best - ξ) Φ(z) + σ φ(z)
 
 1. **Schema**：三文件 → File0 demand 列 `customer,demand`；File1 supply；File2 宽表矩阵列 `C1..C18`。
 2. **分类**：LLM（可加 BM25 范例）应输出 `TP`。
-3. **Draft**：可能产出接近金标的 tables/bindings，哪怕 cost 列绑错也没关系——它主要用于检索。
+3. **Draft**：可能产出接近基准标注的 tables/bindings，哪怕 cost 列绑错也没关系——它主要用于检索。
 4. **检索 query**：`Problem type: TP` + Bindings/Tables/Constraints...
 5. **检索**：在 Train 的其他 TP 上 BM25+向量 → RRF → 重排，拿到 2 个 `data_plan_example`。
 6. **Refine**：以本题目 Schema 为准修正列名（注意 supply 表常见 `Unnamed: 0` 这种 pandas 读入的无名索引列）。

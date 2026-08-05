@@ -1,0 +1,36 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,TP,,,ok,913520.1123,913520.1122932937,1,,2.0,144.0,24.0,288.0,False,0.0018429756164550781,,repo_root
+SDC-OR,4,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,TP,,,ok,2710.934184,2710.9341837593297,1,,2.0,64.0,16.0,128.0,False,0.0030732154846191406,,repo_root
+SDC-OR,5,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,TP,,,ok,6340.972287,6340.972286592267,1,,2.0,100.0,20.0,200.0,False,0.0035440921783447266,,repo_root
+SDC-OR,16,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,2015.08,10729.68,0,,2.0,18.0,36.0,36.0,True,0.0008690357208251953,,repo_root
+SDC-OR,17,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,782819438.6,782819438.64,1,,2.0,1.0,2.0,2.0,True,0.0006670951843261719,,repo_root
+SDC-OR,18,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,7123134.69,7123134.6899999995,1,,2.0,2.0,4.0,4.0,True,0.0015761852264404297,,repo_root
+SDC-OR,27,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,285816.0,285816.0,1,,2.0,24.0,72.0,72.0,True,0.0013208389282226562,,repo_root
+SDC-OR,28,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,5090631.58,5090631.58,1,,2.0,12.0,24.0,24.0,True,0.004418849945068359,,repo_root
+SDC-OR,29,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,34856.76,34856.759999999995,1,,2.0,8.0,16.0,16.0,False,0.0003941059112548828,,repo_root
+SDC-OR,30,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,67016511.28,67016511.28,1,,2.0,40.0,80.0,80.0,True,0.00080108642578125,,repo_root
+SDC-OR,32,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,NRM,,,ok,195506188.0,195506188.0,1,,2.0,1.0,1.0,1.0,False,0.0007541179656982422,,repo_root
+SDC-OR,39,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,74260.0,74260.0,1,,2.0,20.0,1.0,20.0,True,0.001889944076538086,,repo_root
+SDC-OR,41,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,81918.0,81918.0,1,,2.0,20.0,1.0,20.0,True,0.0009760856628417969,,repo_root
+SDC-OR,42,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,13570.0,13570.0,1,,2.0,20.0,1.0,20.0,True,0.0016200542449951172,,repo_root
+SDC-OR,53,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,98670.0,98670.0,1,,2.0,200.0,10.0,200.0,True,0.01175999641418457,,repo_root
+SDC-OR,54,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,27088640.0,27088640.0,1,,2.0,280.0,14.0,280.0,True,0.012269020080566406,,repo_root
+SDC-OR,55,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,55642671.0,55642671.0,1,,2.0,280.0,14.0,280.0,True,0.0145111083984375,,repo_root
+SDC-OR,56,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,RA,,,ok,12502.0,12502.0,1,,2.0,225.0,15.0,225.0,True,0.0008668899536132812,,repo_root
+SDC-OR,58,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,UFLP,,,ok,1860000000000.0,1862205008487.0698,0,,2.0,80.0,81.0,216.0,True,0.006952047348022461,,repo_root
+SDC-OR,61,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,UFLP,,,ok,172612.46,,0,,,,,,,,"KeyError: ""None of [Index(['Customer_1', 'Customer_2', 'Customer_3', 'Customer_4', 'Customer_5'], dtype='str')] are in the [columns]""",repo_root
+SDC-OR,62,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,UFLP,,,ok,778095.44,778095.4400000001,1,,2.0,56.0,56.0,147.0,True,0.010540008544921875,,repo_root
+SDC-OR,73,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Workforce scheduling,,,ok,25.0,25.0,1,,2.0,48.0,48.0,768.0,True,0.00937199592590332,,repo_root
+SDC-OR,76,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Knapsack,,,ok,133.0,133.0,1,,2.0,140.0,1.0,140.0,True,0.003400087356567383,,repo_root
+SDC-OR,77,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Mixture,,,ok,152.76,152.76,1,,2.0,131.0,1.0,131.0,True,0.002254009246826172,,repo_root
+SDC-OR,78,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,UFLP,,,ok,2965.0,2965.0,1,,2.0,135.0,23.0,255.0,True,0.028260231018066406,,repo_root
+SDC-OR,80,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Diet problem,,,ok,3.91,3.910164341169253,1,,2.0,120.0,4.0,474.0,False,0.0016810894012451172,,repo_root
+SDC-OR,82,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Mixture,,,ok,34.0,34.0,1,,2.0,120.0,22.0,240.0,True,0.011100053787231445,,repo_root
+SDC-OR,83,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Parallel-machine scheduling,,,ok,22.85,22.849999999999998,1,,2.0,121.0,43.0,243.0,True,0.38140106201171875,,repo_root
+SDC-OR,84,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Traveling Salesman Problem,,,ok,419.0,419.0,1,,2.0,240.0,212.0,966.0,True,0.2258319854736328,,repo_root
+SDC-OR,87,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,UFLP,,,ok,150992.5,150992.50000000006,1,,2.0,240.0,30.0,465.0,True,0.16814899444580078,,repo_root
+SDC-OR,92,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,AP,,,ok,1577.6,1577.6,1,,2.0,144.0,24.0,288.0,True,0.025613069534301758,,repo_root
+SDC-OR,93,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Mixture,,,ok,0.6,0.0,0,,2.0,104.0,3.0,306.0,False,0.0025320053100585938,,repo_root
+SDC-OR,94,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Mixture,,,ok,1344480.0,1344480.0,1,,2.0,143.0,4.0,422.0,False,0.0023598670959472656,,repo_root
+SDC-OR,95,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Mixture,,,ok,5044.0,5044.0,1,,2.0,62.0,41.0,372.0,False,0.0010111331939697266,,repo_root
+SDC-OR,99,bare_codegen__deepseek__SDC-OR__r0__20260805-004520__26500a104b08,bare_codegen,deepseek,Others -Flexible flow shop scheduling,,,ok,1382200.722,1382200.7222841426,1,,2.0,111.0,5.0,459.0,False,0.0025320053100585938,,repo_root

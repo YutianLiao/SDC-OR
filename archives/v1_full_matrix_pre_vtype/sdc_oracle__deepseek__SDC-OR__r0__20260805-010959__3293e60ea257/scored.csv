@@ -1,0 +1,36 @@
+dataset,instance_id,run_id,method,model_profile,gold_type,pred_type,size_class,status,gold_objective,objective,correct_optimal,correct_formulation,solver_status,n_vars,n_constrs,n_nonzeros,is_mip,solve_runtime_s,solve_error,workdir_used
+SDC-OR,3,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,TP,Others,,ok,913520.1123,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root
+SDC-OR,4,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,TP,Others,,ok,2710.934184,,0,,,,,,,,ValueError: could not convert string to float: 'demand1',repo_root
+SDC-OR,5,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,TP,Others,,ok,6340.972287,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root
+SDC-OR,16,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,2015.08,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,17,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,782819438.6,,0,,,,,,,,ValueError: could not convert string to float: 'Baby Food_255.28',repo_root
+SDC-OR,18,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,7123134.69,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,27,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,285816.0,285816.0,1,,2.0,24.0,48.0,48.0,False,0.0010628700256347656,,repo_root
+SDC-OR,28,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,5090631.58,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,29,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,34856.76,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,30,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,67016511.28,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'continuous',repo_root
+SDC-OR,32,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,NRM,Others,,ok,195506188.0,2298421012.7599998,0,,2.0,12.0,24.0,24.0,False,0.0006430149078369141,,repo_root
+SDC-OR,39,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,74260.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,41,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,81918.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,42,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,13570.0,142.38773274917855,0,,2.0,1.0,1.0,1.0,False,0.00036907196044921875,,repo_root
+SDC-OR,53,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,98670.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,54,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,27088640.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,55,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,55642671.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,56,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,RA,Others,,ok,12502.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,58,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,UFLP,Others,,ok,1860000000000.0,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root
+SDC-OR,61,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,UFLP,Others,,ok,172612.46,,0,,,,,,,,ValueError: could not convert string to float: 'Customer_1',repo_root
+SDC-OR,62,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,UFLP,Others,,ok,778095.44,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root
+SDC-OR,73,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Workforce scheduling,Others,,ok,25.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,76,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Knapsack,Others,,ok,133.0,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'binary',repo_root
+SDC-OR,77,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Mixture,Others,,ok,152.76,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'integer',repo_root
+SDC-OR,78,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,UFLP,Others,,ok,2965.0,,0,,,,,,,,ValueError: could not convert string to float: 'A1',repo_root
+SDC-OR,80,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Diet problem,Others,,ok,3.91,,0,,,,,,,,AttributeError: type object 'GRB' has no attribute 'continuous',repo_root
+SDC-OR,82,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Mixture,Others,,ok,34.0,,0,,,,,,,,ValueError: could not convert string to float: 'Worker',repo_root
+SDC-OR,83,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Parallel-machine scheduling,Others,,ok,22.85,,0,,,,,,,,ValueError: could not convert string to float: 'BI',repo_root
+SDC-OR,84,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Traveling Salesman Problem,Others,,ok,419.0,,0,,,,,,,,GurobiError: Element 0 of a double array is Nan or Inf.,repo_root
+SDC-OR,87,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,UFLP,Others,,ok,150992.5,,0,,,,,,,,ValueError: could not convert string to float: 'F1',repo_root
+SDC-OR,92,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,AP,Others,,ok,1577.6,,0,,,,,,,,ValueError: could not convert string to float: 'M1',repo_root
+SDC-OR,93,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Mixture,Others,,ok,0.6,,0,,,,,,,,worker produced no result (crash?),repo_root
+SDC-OR,94,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Mixture,Others,,ok,1344480.0,,0,,,,,,,,ValueError: could not convert string to float: 'Widget1',repo_root
+SDC-OR,95,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Mixture,Others,,ok,5044.0,,0,,,,,,,,ValueError: could not convert string to float: 'I',repo_root
+SDC-OR,99,sdc_oracle__deepseek__SDC-OR__r0__20260805-010959__3293e60ea257,sdc_oracle,deepseek,Others -Flexible flow shop scheduling,Others,,ok,1382200.722,,0,,,,,,,,ValueError: could not convert string to float: 'C1',repo_root

@@ -112,7 +112,7 @@ def test_others_generic_multi_table_and_recipes():
         pytest.skip("Others3 missing")
     schema = extract_schema(rel)
     plan = build_heuristic_plan(schema, "Others")
-    ir = _others_ir_from_plan(plan)
+    ir = _others_ir_from_plan(plan)[0]
     code = render_code("Others", schema, plan, ir, str(REPO), codegen_mode="ir_recipes")
     assert "generic_ir" in code or "gp.Model" in code
     assert "read_csv" in code

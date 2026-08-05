@@ -559,6 +559,75 @@ def test_evaluate_individual_respects_score_with_gurobi_flag():
     assert out.metadata.get("n_scored_objectives", 0) == 0
 
 
+def test_canonicalize_vtype_and_render_no_lowercase_grb():
+    from sdc.ir_codegen import canonicalize_vtype, normalize_model_ir, render_ir_code
+    from sdc.pipeline import extract_schema, build_heuristic_plan
+
+    assert canonicalize_vtype("continuous") == "CONTINUOUS"
+    assert canonicalize_vtype("integer") == "INTEGER"
+    assert canonicalize_vtype("I") == "INTEGER"
+    assert canonicalize_vtype("bin") == "BINARY"
+
+    ir = normalize_model_ir(
+        {
+            "sense": "Maximize",
+            "variables": [{"name": "x", "vtype": "continuous", "lb": 0}],
+            "objective": {"coeff_binding": "obj_coeff"},
+            "constraints": [{"recipe": "per_index_ub", "ub_binding": "demand_ub"}],
+        },
+        "NRM",
+    )
+    assert ir["variables"][0]["vtype"] == "CONTINUOUS"
+    assert ir["sense"] == "maximize"
+
+    rel = "Test_Dataset/Large-scale-or/NRM_testing/NRM1/MobileSalesDataset.csv"
+    if not (REPO / rel).is_file():
+        return
+    schema = extract_schema(rel, REPO)
+    plan = build_heuristic_plan(schema, "NRM")
+    code = render_ir_code("NRM", schema, plan, ir, str(REPO))
+    assert "GRB.CONTINUOUS" in code or "GRB.INTEGER" in code or "GRB.BINARY" in code
+    assert "GRB.continuous" not in code
+    assert "GRB.integer" not in code
+    assert "GRB.binary" not in code
+
+
+def test_hybrid_escape_for_others_sets_codegen_path():
+    from sdc.pipeline import LLMRunner, run_sdc_pipeline
+
+    root = REPO if (REPO / "Test_Dataset").is_dir() else REPO.parent
+    bench = root / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    if not bench.is_file():
+        return
+    df = pd.read_csv(bench)
+    # Prefer an Others/Mixture row when available
+    mix = df[df["Problem Type"].astype(str).str.contains("Mixture|Others", regex=True)].head(1)
+    if mix.empty:
+        mix = df.head(1)
+    row = mix.iloc[0].to_dict()
+    row["instance_id"] = int(mix.index[0])
+    runner = LLMRunner(cfg=None, dry_run=True, prompts={
+        "classifier": "Others",
+        "data_planner": "{}",
+        "modeler": "{}",
+        "data_planner_draft": "{}",
+        "data_planner_refine": "{}",
+        "bare_codegen": "bare",
+    })
+    res = run_sdc_pipeline(
+        row, runner,
+        use_classification=False, use_rag=False, oracle_type=False,
+        no_type_routing=True, never_abort=True,
+        rag_mode="legacy_bm25", codegen_mode="ir_recipes",
+        hybrid_escape=True,
+        repo_root=root,
+    )
+    assert res.code
+    # no_type_routing forces Others → bare_escape when hybrid_escape=True
+    assert res.extra.get("codegen_path") == "bare_escape"
+    assert "bare_escape" in (res.extra.get("stage_fallbacks") or [])
+
+
 def test_map_parallel_preserves_order_and_resolve_workers():
     from sdc.parallel import map_parallel, resolve_workers
 
