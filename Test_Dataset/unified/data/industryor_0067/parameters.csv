@@ -1,0 +1,9 @@
+parameter,value,unit
+monthly_production_capacity,120000.0,units/month
+warehouse_capacity_m3,15000.0,m3
+own_warehouse_cost_per_m3,1.0,yuan/m3/month
+external_warehouse_cost_per_m3,1.5,yuan/m3/month
+product_I_volume_m3_per_unit,0.2,m3/unit
+product_II_volume_m3_per_unit,0.4,m3/unit
+initial_inventory_I_units,0.0,units
+initial_inventory_II_units,0.0,units

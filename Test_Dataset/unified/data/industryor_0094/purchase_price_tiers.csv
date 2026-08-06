@@ -1,0 +1,4 @@
+tier,min_quantity_t,max_quantity_t,price_yuan_t
+1,0,500,10000
+2,500,1000,8000
+3,1000,1500,6000

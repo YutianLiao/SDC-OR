@@ -1,0 +1,7 @@
+project,description,start_period,end_period,return_factor,objective_coeff
+A0,"Type 1 at beginning of year 1, recovered end of year 1",0,1,1.2,0.0
+A1,"Type 1 at beginning of year 2, recovered end of year 2",1,2,1.2,0.0
+A2,"Type 1 at beginning of year 3, recovered end of year 3",2,3,1.2,1.2
+B,"Type 2 at beginning of year 1, recovered end of year 2",0,2,1.5,0.0
+C,"Type 3 at beginning of year 2, recovered end of year 3",1,3,1.6,1.6
+D,"Type 4 at beginning of year 3, recovered end of year 3",2,3,1.4,1.4

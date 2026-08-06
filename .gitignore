@@ -16,6 +16,10 @@ sdc/smoke_splits.json
 gold_labels.csv
 scored_all.csv
 
+# LLM ingest runtime (resume locally; do not commit)
+Test_Dataset/unified/llm_ingest_checkpoint.jsonl
+Test_Dataset/unified/logs/
+
 # OS / IDE
 .DS_Store
 .idea/

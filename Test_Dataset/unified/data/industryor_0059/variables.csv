@@ -1,0 +1,13 @@
+variable,raw_material,brand,kind,objective_coefficient
+y_A_A,A,A,ingredient,-2.0
+y_A_B,A,B,ingredient,-2.0
+y_A_C,A,C,ingredient,-2.0
+y_B_A,B,A,ingredient,-1.5
+y_B_B,B,B,ingredient,-1.5
+y_B_C,B,C,ingredient,-1.5
+y_C_A,C,A,ingredient,-1.0
+y_C_B,C,B,ingredient,-1.0
+y_C_C,C,C,ingredient,-1.0
+x_A,,A,brand_total,2.9
+x_B,,B,brand_total,2.45
+x_C,,C,brand_total,1.95

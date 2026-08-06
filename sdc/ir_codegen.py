@@ -678,9 +678,12 @@ def verify_model_ir(
     bindings = (data_plan or {}).get("bindings") or {}
     obj = model_ir.get("objective") or {}
     coeff = obj.get("coeff_binding")
-    if coeff and coeff not in bindings and coeff not in ("cost", "cost_matrix"):
-        # cost may come from matrix path without binding key
-        if coeff not in bindings:
+    if coeff:
+        if not isinstance(coeff, str):
+            errors.append(
+                f"objective.coeff_binding must be a binding name string, got {type(coeff).__name__}"
+            )
+        elif coeff not in bindings and coeff not in ("cost", "cost_matrix"):
             errors.append(f"objective.coeff_binding '{coeff}' not in data_plan.bindings")
 
     for i, c in enumerate(model_ir.get("constraints") or []):
@@ -697,7 +700,14 @@ def verify_model_ir(
             continue
         for key in ("ub_binding", "weight_binding", "limit_binding", "demand_binding", "cover_binding"):
             bname = c.get(key)
-            if bname and bname not in bindings:
+            if not bname:
+                continue
+            if not isinstance(bname, str):
+                errors.append(
+                    f"constraints[{i}].{key} must be a binding name string, got {type(bname).__name__}"
+                )
+                continue
+            if bname not in bindings:
                 errors.append(f"constraints[{i}].{key} '{bname}' not in data_plan.bindings")
         if recipe in ("weighted_sum_le", "weighted_sum_ge") and not c.get("weight_binding"):
             errors.append(f"constraints[{i}]: {recipe} requires weight_binding")

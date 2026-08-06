@@ -1,0 +1,10 @@
+product,tier,lower_bound,upper_bound,profit
+A,1,0,40,10
+A,2,40,100,9
+A,3,100,150,8
+A,4,150,inf,7
+B,1,0,50,6
+B,2,50,100,4
+B,3,100,inf,3
+C,1,0,100,5
+C,2,100,inf,4

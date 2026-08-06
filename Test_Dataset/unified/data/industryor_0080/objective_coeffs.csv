@@ -1,0 +1,4 @@
+variable,coefficient,description
+total_skilled,100,Weekly wage for skilled workers
+total_laborers,80,Weekly wage for laborers
+y_t1b,500,Fixed setup cost if Task 1 uses Method B

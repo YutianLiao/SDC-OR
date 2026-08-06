@@ -1,0 +1,15 @@
+constraint,rhs
+raw_material_A,2000
+raw_material_B,2500
+raw_material_C,1200
+balance_A_ge,0
+balance_A_le,0
+balance_B_ge,0
+balance_B_le,0
+balance_C_ge,0
+balance_C_le,0
+comp_A_A_min,0
+comp_A_B_min,0
+comp_C_A_max,0
+comp_C_B_max,0
+comp_C_C_max,0

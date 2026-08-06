@@ -8,70 +8,70 @@ hints:
     text: |
       Be strict: output exactly one type label from the allowed list on a single line.
     tags: [format]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.schema_over_query_v1
     module: classifier
     text: |
       Prefer CSV Schema structure (file count, filenames, columns) over Query wording when they conflict.
     tags: [boundary, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.prefer_specific_v1
     module: classifier
     text: |
       If unsure between a standard type and Others, prefer the standard type that matches the schema.
     tags: [boundary]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.uflp_to_flp_v1
     module: classifier
     text: |
       Classic facility location with fixed costs + demand + transport is UFLP or FLP, never Others.
     tags: [uflp, flp, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.tp_three_files_v1
     module: classifier
     text: |
       Three files for demand, supply/capacity, and transportation cost matrix → label TP.
     tags: [tp, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.no_explanation_v1
     module: classifier
     text: |
       Reply with a single line only — the type string — no explanation or punctuation.
     tags: [format]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.ap_matrix_v1
     module: classifier
     text: |
       A single agents×tasks / managers×projects cost matrix is AP.
     tags: [ap, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.nrm_columns_v1
     module: classifier
     text: |
       One products table with Revenue/Profit plus Demand and Inventory columns is NRM.
     tags: [nrm, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.ra_two_files_v1
     module: classifier
     text: |
       Two files for products/value/resource-use plus a capacity/limit table is RA.
     tags: [ra, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: classifier.mixture_others_v1
     module: classifier
     text: |
       Only when the schema does not match NRM/TP/RA/AP/FLP patterns, label Others (with subtype if clear).
     tags: [others, boundary]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   # --- data_planner ---
   - id: planner.row_filter_subset_v1
@@ -79,56 +79,56 @@ hints:
     text: |
       Always include row_filter when the query mentions a product subset or category.
     tags: [row_filter, schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.columns_exist_v1
     module: data_planner
     text: |
       Double-check column names against schema before answering; never invent columns.
     tags: [schema, verifier]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.tp_three_tables_v1
     module: data_planner
     text: |
       For TP, bind demand, supply, and cost tables with correct file_index roles.
     tags: [tp, multi_table]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.no_numeric_arrays_v1
     module: data_planner
     text: |
       Never invent numeric arrays or paste CSV values into the plan.
     tags: [sdc]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.multi_table_roles_v1
     module: data_planner
     text: |
       Assign a clear role to every file_index in tables[]; bindings must reference those indices.
     tags: [schema]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.obj_coeff_binding_v1
     module: data_planner
     text: |
       Always bind an objective coefficient column (obj_coeff, profit, revenue, or value).
     tags: [objective]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.others_capacity_v1
     module: data_planner
     text: |
       For Others/knapsack-like queries, bind weight and capacity/limit when present in schema.
     tags: [others, row_filter]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: planner.file_index_bounds_v1
     module: data_planner
     text: |
       file_index must be within the schema files list; prefer 0 for single-table problems.
     tags: [verifier]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   # --- data_planner_draft (agentic only) ---
   - id: draft.compact_bindings_v1
@@ -136,63 +136,63 @@ hints:
     text: |
       Keep the draft compact; focus on bindings and constraint roles for retrieval.
     tags: [retrieval]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.model_sketch_required_v1
     module: data_planner_draft
     text: |
       Always include model_sketch with sense, variables, and constraints_brief; never omit it.
     tags: [model_sketch, required]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.model_sketch_v1
     module: data_planner_draft
     text: |
       Keep model_sketch.constraints_brief as short role keywords useful for retrieval.
     tags: [retrieval]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.no_csv_values_v1
     module: data_planner_draft
     text: |
       Prefer real column names; never paste CSV numeric values into the draft.
     tags: [sdc]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.retrieval_oriented_v1
     module: data_planner_draft
     text: |
       Optimize the draft for structural similarity search, not final correctness.
     tags: [retrieval]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.type_consistency_v1
     module: data_planner_draft
     text: |
       Set problem_type consistently with the classified/oracle type.
     tags: [type]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.table_roles_v1
     module: data_planner_draft
     text: |
       List tables with roles even if bindings are incomplete.
     tags: [schema]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.sense_hint_v1
     module: data_planner_draft
     text: |
       In model_sketch, set sense to minimize or maximize based on the query wording.
     tags: [objective]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: draft.skip_perfect_v1
     module: data_planner_draft
     text: |
       Do not over-polish the draft; imperfect drafts are acceptable for retrieval.
     tags: [retrieval]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   # --- data_planner_refine (agentic only) ---
   - id: refine.query_schema_priority_v1
@@ -200,56 +200,56 @@ hints:
     text: |
       Prefer Query+Schema over the draft when they conflict.
     tags: [verifier]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.column_existence_v1
     module: data_planner_refine
     text: |
       Ensure every binding column exists in the provided schema.
     tags: [schema, verifier]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.examples_advisory_v1
     module: data_planner_refine
     text: |
       Retrieved examples are advisory only; do not copy columns that are absent from this schema.
     tags: [rag]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.fix_verifier_v1
     module: data_planner_refine
     text: |
       If previous verifier errors are listed, fix those column/file_index issues first.
     tags: [verifier]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.row_filter_v1
     module: data_planner_refine
     text: |
       Use row_filter when the query mentions a product/category subset.
     tags: [row_filter]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.no_numeric_v1
     module: data_planner_refine
     text: |
       Never invent numeric arrays or paste CSV values.
     tags: [sdc]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.complete_bindings_v1
     module: data_planner_refine
     text: |
       Provide all bindings required by the problem type (e.g. NRM needs obj_coeff, demand_ub, inventory_ub).
     tags: [schema]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: refine.drop_bad_filter_v1
     module: data_planner_refine
     text: |
       If a row_filter would empty the table, omit the filter rather than keeping a bad one.
     tags: [row_filter]
-    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   # --- modeler (IR recipes) ---
   - id: modeler.recipes_only_v1
@@ -257,60 +257,60 @@ hints:
     text: |
       Only select recipes from the closed catalog; never emit free-form constraint expr strings.
     tags: [ir, recipe]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.nrm_dual_ub_v1
     module: modeler
     text: |
       For NRM, include two per_index_ub recipes for inventory_ub and demand_ub.
     tags: [nrm, recipe]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.sense_from_query_v1
     module: modeler
     text: |
       Set sense to maximize or minimize consistently with the query objective wording.
     tags: [objective]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.vtype_integer_nrm_v1
     module: modeler
     text: |
       Use INTEGER variables for NRM allocation unless the query says otherwise.
     tags: [nrm, vtype]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.binding_refs_v1
     module: modeler
     text: |
       Reference only binding ids that exist in the validated data_plan.
     tags: [ir, verifier]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.tp_recipes_v1
     module: modeler
     text: |
       For TP, use transport_demand_ge and transport_supply_le recipes.
     tags: [tp, recipe]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.others_weighted_v1
     module: modeler
     text: |
       For Others with weight/capacity bindings, add weighted_sum_le or per_index_ub recipes.
     tags: [others, recipe]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.minimal_complete_v1
     module: modeler
     text: |
       Keep constraints minimal but complete for the problem type; omit redundant recipes.
     tags: [ir]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]
 
   - id: modeler.coeff_binding_v1
     module: modeler
     text: |
       Set objective.coeff_binding to a binding name present in data_plan (e.g. obj_coeff or profit).
     tags: [objective]
-    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_hybrid_rerank]
+    compatible_modes: [legacy_bm25, agentic_bm25, agentic_hybrid, agentic_multifield_rerank]

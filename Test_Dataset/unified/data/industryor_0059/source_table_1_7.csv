@@ -1,0 +1,6 @@
+item,A,B,C,raw_material_cost_yuan_per_kg,monthly_limit_kg
+A,≥ 60%,≥ 15%,,2.0,2000
+B,,,,1.5,2500
+C,≤ 20%,≤ 60%,≤ 50%,1.0,1200
+Processing Fee (Yuan/kg),0.5,0.4,0.3,,
+Selling Price (Yuan/kg),3.4,2.85,2.25,,

@@ -1,0 +1,7 @@
+resource,value
+land_hectares,100.0
+funds_yuan,15000.0
+labor_aw_person_days,3500.0
+labor_ss_person_days,4000.0
+external_wage_aw_yuan_per_person_day,1.8
+external_wage_ss_yuan_per_person_day,2.1

@@ -1,0 +1,5 @@
+workshop,capacity_hours,component1_rate,component2_rate,component3_rate
+A,100,10,15,5
+B,150,15,10,5
+C,80,20,5,10
+D,200,10,15,20

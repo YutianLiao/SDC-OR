@@ -1,0 +1,5 @@
+variable,process1_hours_per_unit,process2_regular_hours_per_unit,process2_overtime_hours_per_unit,profit_per_unit,contract_A_coeff,contract_B_coeff
+A_regular,4,3,0,300,1,0
+B_regular,6,2,0,450,0,1
+A_overtime,4,0,3,280,1,0
+B_overtime,6,0,2,425,0,1

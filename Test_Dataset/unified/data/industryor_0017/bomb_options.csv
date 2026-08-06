@@ -1,0 +1,9 @@
+part,bomb_type,destruction_prob,fuel_per_sortie
+1,heavy,0.03,437.5
+1,light,0.08,362.5
+2,heavy,0.1,460.0
+2,light,0.11,380.0
+3,heavy,0.05,505.0
+3,light,0.12,415.0
+4,heavy,0.05,550.0
+4,light,0.09,450.0

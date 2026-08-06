@@ -22,10 +22,10 @@ from .retrieval import build_hybrid_retriever
 
 
 DEFAULT_MODES = [
-    "legacy_bm25",
-    "agentic_bm25",
-    "agentic_hybrid",
+    "agentic_multifield_rerank",
     "agentic_hybrid_rerank",
+    "agentic_hybrid",
+    "agentic_bm25",
 ]
 
 

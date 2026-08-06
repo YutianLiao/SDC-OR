@@ -1,0 +1,2 @@
+process1_capacity_hours,process2_regular_capacity_hours,process2_overtime_capacity_hours,profit_target,contract_A_lb,contract_B_lb
+150,70,30,10000,10,15

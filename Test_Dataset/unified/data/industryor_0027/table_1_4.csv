@@ -1,0 +1,8 @@
+Equipment,Product I,Product II,Product III,Effective Machine Hours,Operating Costs at Full Capacity (Yuan)
+A1,5.0,10,,6000,300
+A2,7.0,9,12,10000,321
+B1,6.0,8,,4000,250
+B2,4.0,,11,7000,783
+B3,7.0,,,4000,200
+Raw Material Cost (Yuan/Unit),0.25,0.35,0.5,,
+Unit Price (Yuan/Unit),1.25,2.0,2.8,,

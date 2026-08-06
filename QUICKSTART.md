@@ -39,7 +39,7 @@ python sdc/run.py smoke
 ```bash
 python sdc/run.py preflight --check-ir
 python sdc/run.py split
-for exp in bare_codegen sdc_oracle sdc_full sdc_full_joint; do
+for exp in bare_codegen sdc_rag_joint sdc_rag sdc_evolved; do
   python sdc/run.py run --experiment "$exp" --split test --workers 8
 done
 python sdc/run.py evolve --workers 8
@@ -58,6 +58,12 @@ python sdc/run.py run --experiment sdc_evolved --split test
 python sdc/run.py rag-survey --split val
 ```
 
-可用实验由 `sdc/config.yaml` 的 `experiments` 定义：`bare_codegen`、`sdc_oracle`、`sdc_full`、`sdc_full_joint`、`sdc_evolved`。离线输出在 `runs/`，汇总在 `reports/`，进化结果在 `evolution/`。
+可用实验由 `sdc/config.yaml` 的 `experiments` 定义。数据 LLM ingest：
+
+```bash
+python scripts/llm_unify_ingest.py --source both --loop --workers 8
+```
+
+`--loop` 自动跳过已 ok 的条目并重试 fail/error，默认最多 10 轮（`--max-rounds`）。
 
 基准文件为 `Test_Dataset/Large-scale-or/Large-scale-or-101.csv`。切分写入 `sdc/splits.json`。

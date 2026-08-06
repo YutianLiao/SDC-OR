@@ -1,0 +1,4 @@
+product,labor_per_unit,material_per_unit,selling_price,variable_cost,profit_per_unit
+shirt,3,4,120,60,60
+short_sleeve,2,3,80,40,40
+casual_clothes,6,6,180,80,100

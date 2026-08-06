@@ -1,0 +1,8 @@
+course,mathematics,operations_research,computer_science,prereq,objective_coefficient
+Calculus,1,0,0,,1
+Operations Research,1,1,0,,1
+Data Structures,1,0,1,Computer Programming,1
+Management Statistics,1,1,0,Calculus,1
+Computer Simulation,0,1,1,Computer Programming,1
+Computer Programming,0,0,1,,1
+Forecasting,1,1,0,Management Statistics,1

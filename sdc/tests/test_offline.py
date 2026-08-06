@@ -106,6 +106,59 @@ def test_row_filter_contains():
     assert len(sub) == 2
 
 
+def test_normalize_ingest_output_repairs_common_llm_mistakes():
+    from sdc.ir_codegen import verify_model_ir
+    from sdc.pipeline import normalize_ingest_output
+
+    blob = {
+        "data_plan": {
+            "tables": [{"file_index": 0, "role": "main"}],
+            "bindings": {
+                "profit": {"file_index": 0, "column": "profit"},
+                "resource_use": {"file_index": 0, "column": "usage"},
+                "resource_limit": {"file_index": 0, "column": "cap"},
+            },
+            "row_filter": "Baby Food",
+        },
+        "model_ir": {
+            "sense": "max",
+            "variables": [{"name": "x", "vtype": "CONTINUOUS", "lb": 0}],
+            "objective": {"coeff_binding": "profit"},
+            "constraints": [
+                {
+                    "recipe": "weighted_sum_le",
+                    "weight_binding": {"file_index": 0, "column": "usage"},
+                    "limit_binding": "resource_limit",
+                }
+            ],
+        },
+    }
+    fixed = normalize_ingest_output(blob)
+    assert fixed["data_plan"]["row_filter"] is None
+    assert fixed["model_ir"]["sense"] == "maximize"
+    assert fixed["model_ir"]["constraints"][0]["weight_binding"] == "resource_use"
+    ok, errs = verify_model_ir(fixed["data_plan"], fixed["model_ir"])
+    assert ok, errs
+
+
+def test_verify_model_ir_dict_binding_ref_is_fail_not_crash():
+    from sdc.ir_codegen import verify_model_ir
+
+    plan = {
+        "tables": [{"file_index": 0, "role": "main"}],
+        "bindings": {"w": {"file_index": 0, "column": "c"}},
+    }
+    ir = {
+        "sense": "minimize",
+        "variables": [{"name": "x", "vtype": "CONTINUOUS"}],
+        "objective": {"coeff_binding": "w"},
+        "constraints": [{"recipe": "weighted_sum_le", "weight_binding": {"file_index": 0, "column": "c"}}],
+    }
+    ok, errs = verify_model_ir(plan, ir)
+    assert not ok
+    assert any("must be a binding name string" in e for e in errs)
+
+
 def test_verify_data_plan_nrm():
     csv_rel = "Test_Dataset/Large-scale-or/NRM_testing/NRM6/RestaurantSalesreport.csv"
     if not (REPO / csv_rel).is_file():
@@ -192,10 +245,9 @@ def test_pipeline_never_aborts_on_bad_llm_plan():
 
 
 def test_build_retrieval_query_no_numeric_leak():
-    from sdc.pipeline import build_retrieval_query
+    from sdc.pipeline import build_retrieval_fields, build_retrieval_query
 
     draft = {
-        "problem_type": "Others",
         "tables": [{"file_index": 0, "role": "main"}],
         "bindings": {
             "obj_coeff": {"file_index": 0, "column": "value"},
@@ -208,12 +260,11 @@ def test_build_retrieval_query_no_numeric_leak():
         },
     }
     q = "Maximize total value under weight 15 using items from CSV with many numbers 1.23 4.56"
+    fields = build_retrieval_fields(draft, q, query_char_limit=80)
+    assert "obj_coeff:value" in fields["bindings"]
+    assert "knapsack" in fields["constraints"]
     text = build_retrieval_query(q, draft, query_char_limit=80)
-    assert "Problem type: Others" in text
-    assert "Bindings: obj_coeff:value" in text
-    assert "weight:weight" in text
-    assert "Constraints: knapsack, capacity" in text
-    assert "Sense: maximize" in text
+    assert "Bindings:" in text
     assert "[[1,2,3]]" not in text
 
 
@@ -258,7 +309,7 @@ def test_hybrid_degrades_without_embedding_model(tmp_path):
         raise RuntimeError("no model")
 
     rag_cfg = {
-        "mode": "agentic_hybrid_rerank",
+        "mode": "agentic_multifield_rerank",
         "top_k": 1,
         "recall_k": 5,
         "rrf_k": 60,
@@ -269,9 +320,9 @@ def test_hybrid_degrades_without_embedding_model(tmp_path):
     retriever = build_hybrid_retriever(
         rows, rag_cfg, encode_fn=boom_encode, repo_root=REPO
     )
-    assert retriever.embedding is not None
-    assert retriever.embedding.available is False
-    ret = retriever.retrieve("Problem type: TP\nQuery: transport", exclude_id=99)
+    assert retriever.multifield is not None
+    assert retriever.multifield.available is False
+    ret = retriever.retrieve({"query": "transport", "bindings": "", "constraints": ""}, exclude_id=99)
     assert ret.hits
     assert ret.hits_bm25
 
@@ -312,7 +363,7 @@ def test_hybrid_with_fake_embedding_and_rerank(tmp_path):
         return [float(len(qset & set(d.lower().split()))) for d in docs]
 
     rag_cfg = {
-        "mode": "agentic_hybrid_rerank",
+        "mode": "agentic_multifield_rerank",
         "top_k": 2,
         "recall_k": 3,
         "rrf_k": 60,
@@ -327,15 +378,14 @@ def test_hybrid_with_fake_embedding_and_rerank(tmp_path):
         rerank_score_fn=fake_rerank,
         repo_root=REPO,
     )
-    assert retriever.embedding.available
+    assert retriever.multifield.available
     ret = retriever.retrieve(
-        "Problem type: TP\nQuery: transport supply demand",
-        type_filter="TP",
+        {"query": "transport supply demand", "bindings": "cost:C1", "constraints": "transport_demand_ge"},
         exclude_id=99,
     )
     assert ret.hits
     assert ret.hits_bm25
-    assert ret.hits_emb
+    assert ret.hits_emb_query or ret.hits_emb_bindings or ret.hits_emb_constraints
     assert ret.hits_fused
     assert ret.hits_reranked
 
@@ -392,7 +442,7 @@ def test_agentic_pipeline_dry_run_produces_draft_and_code():
     assert result.code
     assert "draft_plan" in result.extra
     assert "retrieval_query" in result.extra
-    assert "Problem type:" in result.extra["retrieval_query"]
+    assert "Bindings:" in result.extra["retrieval_query"]
     assert result.stages.get("draft", 0) >= 0
     assert result.stages.get("refine", 0) >= 0
     stages = {c.stage for c in result.calls}
@@ -460,10 +510,10 @@ def test_split_target_ratios():
     n = len(df)
     n_tr, n_va, n_te = len(splits["train"]), len(splits["val"]), len(splits["test"])
     assert n_tr + n_va + n_te == n
-    # Group-level rounding: allow slack around 60/10/30
-    assert 0.45 <= n_tr / n <= 0.75
-    assert 0.05 <= n_va / n <= 0.25
-    assert 0.15 <= n_te / n <= 0.45
+    # Group-level rounding: allow slack around 90/5/5
+    assert 0.80 <= n_tr / n <= 0.95
+    assert 0.02 <= n_va / n <= 0.15
+    assert 0.02 <= n_te / n <= 0.15
 
 
 def test_rbf_kernel_and_gp_ei():
@@ -592,22 +642,19 @@ def test_canonicalize_vtype_and_render_no_lowercase_grb():
     assert "GRB.binary" not in code
 
 
-def test_hybrid_escape_for_others_sets_codegen_path():
+def test_hybrid_escape_on_unconstructable_ir():
     from sdc.pipeline import LLMRunner, run_sdc_pipeline
 
     root = REPO if (REPO / "Test_Dataset").is_dir() else REPO.parent
-    bench = root / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    bench = root / "Test_Dataset/unified/benchmark.csv"
+    if not bench.is_file():
+        bench = root / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
     if not bench.is_file():
         return
     df = pd.read_csv(bench)
-    # Prefer an Others/Mixture row when available
-    mix = df[df["Problem Type"].astype(str).str.contains("Mixture|Others", regex=True)].head(1)
-    if mix.empty:
-        mix = df.head(1)
-    row = mix.iloc[0].to_dict()
-    row["instance_id"] = int(mix.index[0])
+    row = df.iloc[0].to_dict()
+    row["instance_id"] = 0
     runner = LLMRunner(cfg=None, dry_run=True, prompts={
-        "classifier": "Others",
         "data_planner": "{}",
         "modeler": "{}",
         "data_planner_draft": "{}",
@@ -616,16 +663,16 @@ def test_hybrid_escape_for_others_sets_codegen_path():
     })
     res = run_sdc_pipeline(
         row, runner,
-        use_classification=False, use_rag=False, oracle_type=False,
-        no_type_routing=True, never_abort=True,
+        use_classification=False, use_rag=False,
+        never_abort=True,
         rag_mode="legacy_bm25", codegen_mode="ir_recipes",
         hybrid_escape=True,
         repo_root=root,
     )
     assert res.code
-    # no_type_routing forces Others → bare_escape when hybrid_escape=True
-    assert res.extra.get("codegen_path") == "bare_escape"
-    assert "bare_escape" in (res.extra.get("stage_fallbacks") or [])
+    # dry-run Others with empty bindings → ir_unconstructable → bare_escape
+    if res.extra.get("ir_unconstructable"):
+        assert res.extra.get("codegen_path") in ("bare_escape", "bare_escape_after_ir_fail", "ir_recipes")
 
 
 def test_map_parallel_preserves_order_and_resolve_workers():

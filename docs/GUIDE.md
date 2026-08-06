@@ -3,10 +3,10 @@
 ## 流程
 
 ```text
-Query + CSV → Schema → [分类] → Data Plan → 校验 → model_ir → Gurobi 代码 → 评分
+Query + CSV → Schema → plan_draft → 多字段 RAG → plan_refine → model_ir → Gurobi 代码 → 评分
 ```
 
-LLM 负责题意、列绑定和约束配方；代码在运行时通过 `pandas.read_csv` 读取完整 CSV。当前默认代码生成模式为 `ir_recipes`，当前默认检索模式为 `agentic_hybrid_rerank`。
+无分类、无题型路由。默认 RAG 模式为 `agentic_multifield_rerank`（query / bindings / constraints 三路 dense + BM25 + RRF + CrossEncoder）。
 
 ## 入口与模块
 
@@ -23,17 +23,19 @@ LLM 负责题意、列绑定和约束配方；代码在运行时通过 `pandas.r
 
 ## 数据与切分
 
-基准为 `Test_Dataset/Large-scale-or/Large-scale-or-101.csv`。主表使用：
+基准为 `Test_Dataset/unified/benchmark.csv`（LLM ingest 见 `scripts/llm_unify_ingest.py` 与 `NOTICE.md`）。主表字段：
 
 | 列 | 用途 |
 |---|---|
+| `instance_id` | 稳定 ID |
+| `source` | 数据来源（`lsor` / `industryor`），仅用于分层切分 |
 | `Query` | 自然语言题面 |
-| `Dataset_address` | 一到多个 CSV 相对路径 |
-| `Problem Type` | 题型标签 |
+| `Dataset_address` | CSV 相对路径 |
 | `Label-objective` | 目标值真值 |
-| `Label-model` | 基准标注结构 |
+| `Label-model` | `{data_plan, model_ir}` JSON |
+| `structure_doc` | `{query, bindings, constraints}` 与 RAG 同构 |
 
-`python sdc/run.py split` 依据题型和首个数据文件的父目录进行组级切分，结果写入 `sdc/splits.json`。Train 仅用于检索语料，Val 用于进化和搜参，Test 用于评测。
+`python sdc/run.py split` 按 **source + 数据组** 分层 90/5/5，写入 `sdc/splits.json`。
 
 ## 数据契约
 
@@ -41,7 +43,6 @@ LLM 负责题意、列绑定和约束配方；代码在运行时通过 `pandas.r
 
 ```json
 {
-  "problem_type": "NRM",
   "tables": [{"file_index": 0, "role": "products"}],
   "bindings": {
     "obj_coeff": {"file_index": 0, "column": "Revenue"}
@@ -50,21 +51,23 @@ LLM 负责题意、列绑定和约束配方；代码在运行时通过 `pandas.r
 }
 ```
 
+不含 `problem_type`。RAG 三字段由 `render_structure_fields(Query, data_plan, model_ir)` 生成。
+
 `model_ir` 由目标方向、变量、目标系数绑定和闭集约束配方组成。支持的配方定义在 `sdc/ir_codegen.py` 的 `KNOWN_RECIPES`。Verifier 会拒绝不存在的列、无效过滤条件、未知配方和无效 binding。
 
 ## 实验
 
-| 实验 | 行为 |
-|---|---|
-| `bare_codegen` | 单次 LLM 直接生成代码（基线） |
-| `sdc_oracle` | 无分类、无题型路由的 SDC |
-| `sdc_full` | 分类 + RAG + 分离 plan/model（全流程） |
-| `sdc_full_joint` | 分类 + RAG + 联合 plan+model_ir |
-| `sdc_evolved` | Val 进化后的 prompts/RAG + 全流程 |
+| 实验 | 行为 | 对照目的 |
+|---|---|---|
+| `bare_codegen` | 单次 LLM 直接生成代码 | 无结构基线 |
+| `sdc_rag_joint` | 多字段 RAG + 联合 plan+model_ir | 有检索、plan/model 不分离 |
+| `sdc_rag` | 多字段 RAG + 先 refine plan 再 modeler | 默认全链路；相对 joint 看分离增益 |
+| `sdc_evolved` | Val 进化 prompts/RAG + 分离路径 | 进化上限 |
 
 ```bash
 python sdc/run.py preflight --check-ir
-for exp in bare_codegen sdc_oracle sdc_full sdc_full_joint; do
+python sdc/run.py split
+for exp in bare_codegen sdc_rag_joint sdc_rag; do
   python sdc/run.py run --experiment "$exp" --split test --workers 8
 done
 python sdc/run.py evolve --workers 8
@@ -73,21 +76,15 @@ python sdc/run.py score --workers 8
 python sdc/run.py report
 ```
 
+核心消融：**`sdc_rag` − `sdc_rag_joint`** 的 Obj / plan_valid / ir_valid 差。
+
 实例级并发由 `common.max_workers`（默认 8）控制，可用 `--workers` 或 `SDC_MAX_WORKERS` 覆盖。`run` / `smoke` / `evolve`（单次 Val 评测内部）/ `score` / `rag-survey --judge` 会并行处理多题；子代与 BO trial 仍串行，避免候选互相干扰。日志按输入顺序写入。若 API 限流或 Gurobi 席位不足，把 workers 调低。
 
-`codegen.hybrid_escape=true`（默认）时：标准题族走闭集 IR；预测为 Others（含 Mixture）或 IR 无法构造 / 渲染失败时，改用带 plan/sketch 提示的 guided bare codegen。这是端到端准确率对齐并超过纯 `bare_codegen` 的主路径：SDC 争取在 NRM/TP/RA/AP/FLP 上更稳，Others 不丢 bare 已有的求解能力。
+`codegen.hybrid_escape=true` 时仅在 IR 不可构造或渲染失败时触发 guided bare codegen（不再按 Others 题型逃逸）。
 
-`score` 写入每次运行的 `scored.csv`，`report` 汇总到 `reports/`。目标值正确性使用：
+检索语料来自 Train 的 `structure_doc` 三字段。`BM25 ⊕ emb_query ⊕ emb_bindings ⊕ emb_constraints → RRF → CrossEncoder`。
 
-```text
-abs(ObjVal - Label-objective) / max(1, abs(Label-objective)) < 1e-4
-```
-
-## RAG 与进化
-
-检索语料只来自 Train。`legacy_bm25` 使用题面查询；`agentic_*` 先构造结构化草稿查询。向量或重排组件不可用时会降级，并在运行日志中记录原因。
-
-进化只在 Val 集评估。fitness 为各题型目标正确率的几何平均 `Obj*`；父代选择使用 `(Cls*, Plan*, Obj*)` 的 Pareto 前沿。结果写入 `evolution/`。
+进化只在 Val 集评估。fitness = `Obj*`；Pareto 用 `(Plan*, Ir*, Obj*)`（无 Cls*）。
 
 ## 运行产物
 

@@ -1,0 +1,6 @@
+candidate,salary,degree,work_experience,has_advanced_degree,a_e_group,count
+A,8100,Bachelor's degree,3,0,1,1
+B,20000,Master's degree,10,1,0,1
+C,21000,Doctoral degree,4,1,0,1
+D,3000,No degree,3,0,0,1
+E,8000,No degree,7,0,1,1

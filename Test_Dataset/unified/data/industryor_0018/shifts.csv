@@ -1,0 +1,3 @@
+shift,capacity_hours,overtime_penalty
+regular,110,0
+overtime,10,1

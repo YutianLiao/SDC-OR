@@ -1,0 +1,6 @@
+policy,value,description
+hiring_ratio,0.6,Total skilled workers cannot exceed 60% of total laborers
+min_skilled_task3_method_b,20.0,Minimum skilled workers assigned if Task 3 uses Method B
+exclusion_active,1.0,"If Task 1 uses Method B, Task 3 cannot use Method A"
+max_skilled,400.0,Maximum skilled workers
+max_laborers,800.0,Maximum laborers

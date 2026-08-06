@@ -15,7 +15,7 @@ python -m pytest sdc/tests -q
 ## 主要命令
 
 ```bash
-for exp in bare_codegen sdc_oracle sdc_full sdc_full_joint; do
+for exp in bare_codegen sdc_rag_joint sdc_rag sdc_evolved; do
   python sdc/run.py run --experiment "$exp" --split test --workers 8
 done
 python sdc/run.py evolve --workers 8
@@ -24,7 +24,7 @@ python sdc/run.py score --workers 8
 python sdc/run.py report
 ```
 
-默认实例并发见 `common.max_workers`（可用 `--workers` / `SDC_MAX_WORKERS`）。实验矩阵为 `bare_codegen`、`sdc_oracle`、`sdc_full`、`sdc_full_joint`、`sdc_evolved`；RAG 与模型配置在 `sdc/config.yaml`。产物写入 `runs/`、`reports/` 和 `evolution/`。
+默认实例并发见 `common.max_workers`（可用 `--workers` / `SDC_MAX_WORKERS`）。实验矩阵为 `bare_codegen`、`sdc_rag_joint`、`sdc_rag`、`sdc_evolved`；RAG 默认 `agentic_multifield_rerank`（三字段 dense + BM25 + RRF + CE）。数据契约见 `Test_Dataset/unified/`。
 
 ## 目录
 

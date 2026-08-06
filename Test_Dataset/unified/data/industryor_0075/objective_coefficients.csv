@@ -1,0 +1,5 @@
+variable,objective_coefficient
+x_A,4
+x_B,10
+x_C_sold,3
+x_C_disposed,-2

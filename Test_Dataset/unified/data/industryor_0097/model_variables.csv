@@ -1,0 +1,9 @@
+variable,product,raw_material,objective_coefficient,sulfur_coefficient_product_A,sulfur_coefficient_product_B,demand_A_indicator,demand_B_indicator,d_supply_indicator
+x_A_to_ProdA,Product A,A,3.15,0.5,0.0,1,0,0
+x_B_to_ProdA,Product A,B,-6.85,-1.5,0.0,1,0,0
+x_C_to_ProdA,Product A,C,-0.85,-0.5,0.0,1,0,0
+x_D_to_ProdA,Product A,D,-5.85,-1.5,0.0,1,0,1
+x_A_to_ProdB,Product B,A,3.15,0.0,1.5,0,1,0
+x_B_to_ProdB,Product B,B,-6.85,0.0,-0.5,0,1,0
+x_C_to_ProdB,Product B,C,-0.85,0.0,0.5,0,1,0
+x_D_to_ProdB,Product B,D,-5.85,0.0,-0.5,0,1,1

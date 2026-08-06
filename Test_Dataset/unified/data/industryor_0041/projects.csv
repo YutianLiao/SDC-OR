@@ -1,0 +1,7 @@
+project,start_year,maturity_year,return_factor
+p1_y1,1,1,1.2
+p1_y2,2,2,1.2
+p1_y3,3,3,1.2
+p2_y1,1,2,1.5
+p3_y2,2,2,1.6
+p4_y3,3,3,1.4

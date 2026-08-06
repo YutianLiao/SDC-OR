@@ -1,0 +1,3 @@
+product,machine_minutes_per_batch,craftsman_minutes_per_batch,revenue_per_batch,machine_cost_per_hour,craftsman_cost_per_hour,profit_per_batch
+X,13,20,20,10,2,17.1666666667
+Y,19,29,30,10,2,25.8666666667

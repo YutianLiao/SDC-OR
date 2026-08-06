@@ -1,0 +1,11 @@
+variable,coefficient
+inventory_m0,0
+purchase_m1,-8
+sale_m1,9
+inventory_m1,0
+purchase_m2,-6
+sale_m2,8
+inventory_m2,0
+purchase_m3,-9
+sale_m3,10
+inventory_m3,0

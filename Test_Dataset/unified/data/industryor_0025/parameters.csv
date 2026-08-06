@@ -1,0 +1,2 @@
+initial_capital,return_first,return_second,horizon_years,duration_first,duration_second,payout_first,payout_second
+100000,0.7,2,3,1,2,1.7,3

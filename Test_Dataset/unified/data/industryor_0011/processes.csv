@@ -1,0 +1,4 @@
+process,max_capacity_hours,hourly_cost
+Manufacturing,120,12
+Assembly,80,8
+Inspection,40,10

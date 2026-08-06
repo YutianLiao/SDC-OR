@@ -104,14 +104,14 @@ def type_geom_pareto_select(
     population: List[PromptIndividual],
     rng: random.Random,
 ) -> PromptIndividual:
-    """Non-dominated set on (cls_star, plan_star, obj_star); random from frontier."""
+    """Non-dominated set on (plan_star, ir_star, obj_star); random from frontier."""
     if not population:
         raise ValueError("empty population")
     if len(population) == 1:
         return population[0]
 
     def key(p: PromptIndividual) -> Tuple[float, float, float]:
-        return (p.cls_star, p.plan_star, p.obj_star)
+        return (p.plan_star, p.ir_star, p.obj_star)
 
     def dominates(a: PromptIndividual, b: PromptIndividual) -> bool:
         ka, kb = key(a), key(b)
@@ -153,7 +153,6 @@ def bottleneck_sample_module(
 
     # Shortfall weights: lower star → higher weight
     scores = {
-        "classifier": 1.0 - parent.cls_star,
         "data_planner": 1.0 - parent.plan_star,
         "data_planner_draft": 1.0 - parent.plan_star,
         "data_planner_refine": 1.0 - parent.plan_star,
@@ -188,7 +187,7 @@ def evaluate_individual(
     runner: LLMRunner,
     train_corpus_rows: List[dict],
     weights: Optional[dict] = None,
-    include_classification: bool = True,
+    include_classification: bool = False,
     minibatch: Optional[List[int]] = None,  # deprecated for formal; debug only
     base_rag: Optional[dict] = None,
     *,
@@ -230,12 +229,7 @@ def evaluate_individual(
         )
         inst_cost = sum(c.cost_usd or 0 for c in res.calls)
 
-        cls_score = 1.0 if (
-            normalize_problem_type(res.predicted_type or "")
-            == normalize_problem_type(row.get("Problem Type", ""))
-        ) else 0.0
-        if no_type_routing:
-            cls_score = 1.0  # classification not applicable
+        cls_score = 1.0  # classification removed from pipeline
         plan_score = 1.0 if res.verifier_ok and not res.plan_invalid else 0.0
         ir_score = 1.0 if getattr(res, "ir_valid", False) else 0.0
 
@@ -386,7 +380,7 @@ def run_evolution(
     max_trials = int(evo.get("max_bo_trials", 30))
     modules = evo.get(
         "modules",
-        ["classifier", "data_planner", "data_planner_draft", "data_planner_refine", "modeler"],
+        ["data_planner", "data_planner_draft", "data_planner_refine", "modeler"],
     )
     selection_policy = str(evo.get("selection_policy", "bottleneck_sample"))
     hint_path = evo.get("hint_library")

@@ -1,0 +1,11 @@
+flow,node,balance
+p,A,1
+p,B,0
+p,C,-1
+p,D,0
+p,E,0
+q,A,0
+q,B,0
+q,C,1
+q,D,0
+q,E,-1

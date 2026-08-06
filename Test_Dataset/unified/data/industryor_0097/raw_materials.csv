@@ -1,0 +1,5 @@
+raw_material,sulfur_content_pct,purchase_price_thousand_yuan_per_ton,supply_limit_tons
+A,3,6,unlimited
+B,1,16,unlimited
+C,2,10,unlimited
+D,1,15,50

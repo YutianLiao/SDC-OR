@@ -149,30 +149,31 @@ def dataset_group_key(addr: str) -> str:
     return str(Path(lines[0]).parent).replace("\\", "/")
 
 
-def _split_lsor_groups(
+def _split_by_source_groups(
     df: pd.DataFrame,
     indices: List[int],
     *,
     seed: int,
     train_r: float,
     val_r: float,
-    stratify_col: str,
+    stratify_col: str = "source",
 ) -> Tuple[List[int], List[int], List[int]]:
+    """Stratify by source + dataset group; assign whole groups to one split."""
     rng = random.Random(seed)
     groups: Dict[str, List[int]] = defaultdict(list)
     for i in indices:
         row = df.loc[i]
         gk = dataset_group_key(row["Dataset_address"])
-        ptype = str(row.get(stratify_col, "Others"))
-        groups[f"{ptype}::{gk}"].append(int(i))
+        src = str(row.get(stratify_col, "unknown"))
+        groups[f"{src}::{gk}"].append(int(i))
 
     train, val, test = [], [], []
-    by_type: Dict[str, List[str]] = defaultdict(list)
+    by_source: Dict[str, List[str]] = defaultdict(list)
     for gk in groups:
-        ptype = gk.split("::")[0]
-        by_type[ptype].append(gk)
+        src = gk.split("::")[0]
+        by_source[src].append(gk)
 
-    for ptype, gkeys in sorted(by_type.items()):
+    for src, gkeys in sorted(by_source.items()):
         rng.shuffle(gkeys)
         n = len(gkeys)
         n_train = max(1, int(round(n * train_r))) if n >= 3 else max(0, n - 2)
@@ -190,10 +191,28 @@ def _split_lsor_groups(
     return train, val, test
 
 
+def _split_lsor_groups(
+    df: pd.DataFrame,
+    indices: List[int],
+    *,
+    seed: int,
+    train_r: float,
+    val_r: float,
+    stratify_col: str,
+) -> Tuple[List[int], List[int], List[int]]:
+    """Backward-compatible alias — delegates to source-based grouping."""
+    col = stratify_col if stratify_col in df.columns else "source"
+    if col not in df.columns and "Problem Type" in df.columns:
+        col = "Problem Type"
+    return _split_by_source_groups(
+        df, indices, seed=seed, train_r=train_r, val_r=val_r, stratify_col=col
+    )
+
+
 def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
     split_cfg = cfg.get("split", {})
     seed = int(split_cfg.get("seed", 20250101))
-    col = split_cfg.get("stratify_column", "Problem Type")
+    col = split_cfg.get("stratify_column", "source")
     train_r = float(split_cfg.get("train_ratio", 0.6))
     val_r = float(split_cfg.get("val_ratio", 0.1))
     test_r = float(split_cfg.get("test_ratio", 0.3))
@@ -210,7 +229,7 @@ def make_splits(cfg: dict, df: pd.DataFrame) -> dict:
         "train": sorted(tr),
         "val": sorted(va),
         "test": sorted(te),
-        "grouping": "Problem Type + Dataset_address parent folder",
+        "grouping": "source + Dataset_address parent folder",
     }
 
 
@@ -518,7 +537,7 @@ def cmd_dry_run(args) -> None:
     args.limit = args.limit or 5
     args.resume = False
     if not args.experiment:
-        for exp in ("bare_codegen", "sdc_oracle", "sdc_full"):
+        for exp in ("bare_codegen", "sdc_rag", "sdc_rag_joint"):
             args.experiment = exp
             print(f"\n=== dry-run {exp} ===")
             cmd_run(args)
@@ -660,9 +679,8 @@ def cmd_report(args) -> None:
 
     experiments = [
         "bare_codegen",
-        "sdc_oracle",
-        "sdc_full",
-        "sdc_full_joint",
+        "sdc_rag",
+        "sdc_rag_joint",
         "sdc_evolved",
     ]
     overview_rows = []
@@ -843,7 +861,7 @@ def cmd_report(args) -> None:
     # Ablation: separated vs joint plan/modeler
     try:
         abl_rows = []
-        for exp in ("sdc_full", "sdc_full_joint"):
+        for exp in ("sdc_rag", "sdc_rag_joint"):
             for r in overview_rows:
                 if r.get("experiment") == exp:
                     abl_rows.append(r)
@@ -916,9 +934,8 @@ def cmd_rag_survey(args) -> None:
 
 EXPERIMENT_CHOICES = [
     "bare_codegen",
-    "sdc_oracle",
-    "sdc_full",
-    "sdc_full_joint",
+    "sdc_rag_joint",
+    "sdc_rag",
     "sdc_evolved",
 ]
 

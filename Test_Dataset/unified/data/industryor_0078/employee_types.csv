@@ -1,0 +1,3 @@
+employee_type,count,monthly_working_hours,sales_pairs_per_hour,wage_yuan_per_hour,overtime_pay_yuan_per_hour
+Full-time,5,160,5,1.0,1.5
+Part-time,4,80,2,0.6,0.7

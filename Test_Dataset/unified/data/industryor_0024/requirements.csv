@@ -1,0 +1,4 @@
+metric,value
+required_units,1800
+max_pollution,2000
+min_truck_trips,10

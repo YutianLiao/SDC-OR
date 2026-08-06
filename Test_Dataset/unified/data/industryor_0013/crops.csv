@@ -1,0 +1,5 @@
+crop,profit_per_acre,corn_wheat_coeff,soybean_sorghum_coeff,wheat_sorghum_coeff
+corn,1500,1,0.0,0
+wheat,1200,-2,0.0,1
+soybeans,1800,0,1.0,0
+sorghum,1600,0,-0.5,-3

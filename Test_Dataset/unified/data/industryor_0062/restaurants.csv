@@ -1,0 +1,5 @@
+restaurant,annual_revenue,cost_millions,conflict_with_D
+A,15000,1.6,1
+B,40000,2.5,0
+C,30000,1.8,0
+D,50000,3.0,1

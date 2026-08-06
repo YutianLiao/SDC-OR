@@ -112,7 +112,12 @@ RAG_SEARCH_SPACE: Tuple[SearchDim, ...] = (
     SearchDim(
         "mode",
         "categorical",
-        choices=("legacy_bm25", "agentic_bm25", "agentic_hybrid", "agentic_hybrid_rerank"),
+        choices=(
+            "agentic_multifield_rerank",
+            "agentic_hybrid_rerank",
+            "agentic_hybrid",
+            "agentic_bm25",
+        ),
     ),
     SearchDim("query_char_limit", "categorical", choices=(150, 300, 450)),
     SearchDim("rerank_enabled", "bool"),

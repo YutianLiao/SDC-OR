@@ -1,0 +1,5 @@
+commodity,export_price,import_cost,labor_quantity,labor_unit,labor_months_per_unit
+steel,500,250,6,person-months,6
+engines,1500,300,1,person-year,12
+electronics,300,50,6,person-months,6
+plastic,1200,300,2,person-years,24

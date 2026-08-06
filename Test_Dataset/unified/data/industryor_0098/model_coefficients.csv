@@ -1,0 +1,4 @@
+variable,objective_coefficient,labor_coefficient
+A,5000,11
+B,11000,24
+overtime,-100,-1

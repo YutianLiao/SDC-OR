@@ -1,0 +1,4 @@
+constraint,rhs,x_meaties,x_yummies
+grains_available,400000,2.0,3.0
+meat_available,300000,3.0,1.5
+meaties_capacity,90000,1.0,0.0

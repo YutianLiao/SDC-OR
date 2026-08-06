@@ -1,0 +1,6 @@
+priority,description,value
+p1,total_weekly_profit >= 10000,10000
+p2,model_A >= 10,10
+p2,model_B >= 15,15
+p3,process_I_time == 150,150
+p3,process_II_time == 70,70

@@ -1,0 +1,3 @@
+livestock,investment_yuan_per_unit,land_ha_per_unit,labor_aw_person_days_per_unit,labor_ss_person_days_per_unit,annual_net_income_yuan_per_unit,capacity_units
+dairy_cow,400,1.5,100.0,50.0,400,32
+chicken,3,0.0,0.6,0.3,2,3000

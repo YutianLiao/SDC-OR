@@ -1,0 +1,3 @@
+product,initial_inventory_lots,demand_lots
+liquid,30,75
+solid,90,95

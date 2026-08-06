@@ -1,0 +1,5 @@
+product,period_start,period_end,cost_per_unit
+I,January,May,5.0
+I,June,December,4.5
+II,January,May,8.0
+II,June,December,7.0

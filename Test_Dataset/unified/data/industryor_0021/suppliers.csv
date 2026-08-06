@@ -1,0 +1,4 @@
+supplier,cost_per_table,tables_per_order,cost_per_order,max_orders
+A,120,20,2400,30
+B,110,15,1650,40
+C,100,15,1500,40

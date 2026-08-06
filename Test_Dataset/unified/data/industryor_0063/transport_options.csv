@@ -1,0 +1,4 @@
+option,capacity_per_trip,pollution_per_trip
+horse,55,80
+bicycle,30,0
+handcart,40,0

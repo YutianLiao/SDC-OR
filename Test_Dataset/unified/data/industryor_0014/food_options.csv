@@ -1,0 +1,9 @@
+food,category,protein_per_100g,cost_per_100g,weight_g_per_unit
+chicken,protein,23.0,3.0,100
+salmon,protein,20.0,5.0,100
+tofu,protein,8.0,1.5,100
+broccoli,vegetable,2.8,1.2,100
+carrots,vegetable,0.9,0.8,100
+spinach,vegetable,2.9,1.5,100
+bell_pepper,vegetable,1.0,1.0,100
+mushrooms,vegetable,3.1,2.0,100

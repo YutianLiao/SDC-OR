@@ -1,0 +1,3 @@
+product,variable,workshop_a_hours_per_unit,workshop_b_hours_per_unit,inspection_sales_cost,total_unit_cost,unit_coefficient
+microwave_oven,microwave_units,2,1,30,210,1
+water_heater,heater_units,1,3,50,190,1

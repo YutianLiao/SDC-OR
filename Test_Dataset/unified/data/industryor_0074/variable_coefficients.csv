@@ -1,0 +1,9 @@
+variable,objective_coefficient
+start_A,-5000
+start_B,0
+start_C,0
+start_D,0
+start_E,0
+start_F,0
+start_G,0
+finish_B,5000

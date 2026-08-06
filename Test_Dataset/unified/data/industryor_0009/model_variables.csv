@@ -1,0 +1,7 @@
+variable,objective,wood_coeff,steel_coeff,boat_train_diff,train_link,truck_link,boat_air_link,air_indicator
+trucks,5,12,6,0,0,1,0,0
+airplanes,10,20,3,0,0,0,0,-1
+boats,8,15,5,1,0,0,1,0
+trains,7,10,4,-1,1,0,0,0
+y_train,0,0,0,0,-89,74,0,0
+y_air,0,0,0,0,0,0,-59,1

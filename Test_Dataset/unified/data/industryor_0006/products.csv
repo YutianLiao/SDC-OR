@@ -1,0 +1,4 @@
+product,hours_per_unit,delay_cost_per_quarter,holding_cost_per_quarter,ending_inventory_requirement,initial_inventory
+I,2,20,5,150,0
+II,4,20,5,150,0
+III,3,10,5,150,0

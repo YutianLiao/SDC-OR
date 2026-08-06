@@ -1,0 +1,13 @@
+shift_option_id,start_time,nurse_type,duration_hours,pay_yuan_per_hour,shift_cost_yuan
+regular_2,2:00,regular,8,10,80
+regular_6,6:00,regular,8,10,80
+regular_10,10:00,regular,8,10,80
+regular_14,14:00,regular,8,10,80
+regular_18,18:00,regular,8,10,80
+regular_22,22:00,regular,8,10,80
+contract_2,2:00,contract,8,15,120
+contract_6,6:00,contract,8,15,120
+contract_10,10:00,contract,8,15,120
+contract_14,14:00,contract,8,15,120
+contract_18,18:00,contract,8,15,120
+contract_22,22:00,contract,8,15,120

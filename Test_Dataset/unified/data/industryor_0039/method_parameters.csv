@@ -1,0 +1,4 @@
+method,pollution_per_trip,capacity_per_trip,max_trips
+motorcycle,40,10,8
+small_truck,70,20,20
+large_truck,100,50,20

@@ -1,0 +1,3 @@
+product,output_kg_per_barrel,hours_per_barrel,profit_per_kg,equipment,equipment_capacity_kg_per_day
+A1,3,12,24,Type A,100.0
+A2,4,8,16,Type B,

@@ -1,0 +1,5 @@
+vehicle,pollution_per_trip,capacity_per_trip
+truck,100,100
+van,50,80
+motorcycle,10,40
+electric_vehicle,0,60

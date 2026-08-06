@@ -1,0 +1,6 @@
+raw_material,brand,relation,percent
+A,A,min,0.6
+A,B,min,0.15
+C,A,max,0.2
+C,B,max,0.6
+C,C,max,0.5

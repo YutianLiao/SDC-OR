@@ -1,0 +1,4 @@
+process,model_A,model_B,max_weekly_processing_capacity
+Process I (hours/unit),4,6,150
+Process II (hours/unit),3,2,70
+Profit ($ per unit),300,450,

@@ -1,0 +1,4 @@
+animal,sale_price,feed_cost,profit,manure_per_day,is_cow,is_sheep,is_chicken
+cow,500,100,400,10,1,0,0
+sheep,200,80,120,5,0,1,0
+chicken,8,5,3,3,0,0,1

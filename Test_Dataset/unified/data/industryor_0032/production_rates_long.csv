@@ -1,0 +1,13 @@
+workshop,capacity_hours,component,production_rate
+A,100,Component 1,10
+A,100,Component 2,15
+A,100,Component 3,5
+B,150,Component 1,15
+B,150,Component 2,10
+B,150,Component 3,5
+C,80,Component 1,20
+C,80,Component 2,5
+C,80,Component 3,10
+D,200,Component 1,10
+D,200,Component 2,15
+D,200,Component 3,20

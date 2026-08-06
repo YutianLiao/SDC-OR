@@ -1,0 +1,23 @@
+option,type,branch,specialty,position,number,specialty_pref_match,city_pref_match,demand
+T1_D_1,1,Donghai City,1,D_1,1500,1,1,1000
+T1_D_2,1,Donghai City,2,D_2,1500,0,1,2000
+T1_N_1,1,Nanjiang City,1,N_1,1500,1,0,2000
+T1_N_2,1,Nanjiang City,2,N_2,1500,0,0,1000
+T2_D_2,2,Donghai City,2,D_2,1500,1,1,2000
+T2_D_3,2,Donghai City,3,D_3,1500,0,1,1500
+T2_N_2,2,Nanjiang City,2,N_2,1500,1,0,1000
+T2_N_3,2,Nanjiang City,3,N_3,1500,0,0,1000
+T3_D_1,3,Donghai City,1,D_1,1500,1,0,1000
+T3_D_3,3,Donghai City,3,D_3,1500,0,0,1500
+T3_N_1,3,Nanjiang City,1,N_1,1500,1,1,2000
+T3_N_3,3,Nanjiang City,3,N_3,1500,0,1,1000
+T4_D_1,4,Donghai City,1,D_1,1500,0,0,1000
+T4_D_3,4,Donghai City,3,D_3,1500,1,0,1500
+T4_N_1,4,Nanjiang City,1,N_1,1500,0,1,2000
+T4_N_3,4,Nanjiang City,3,N_3,1500,1,1,1000
+T5_D_2,5,Donghai City,2,D_2,1500,0,1,2000
+T5_D_3,5,Donghai City,3,D_3,1500,1,1,1500
+T5_N_2,5,Nanjiang City,2,N_2,1500,0,0,1000
+T5_N_3,5,Nanjiang City,3,N_3,1500,1,0,1000
+T6_D_3,6,Donghai City,3,D_3,1500,1,0,1500
+T6_N_3,6,Nanjiang City,3,N_3,1500,1,1,1000

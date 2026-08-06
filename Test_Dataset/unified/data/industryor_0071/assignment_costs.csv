@@ -1,0 +1,5 @@
+factory,location,transportation_volume,unit_transportation_cost,assignment_cost
+Factory 1,Location 1,10,5,50
+Factory 1,Location 2,20,8,160
+Factory 2,Location 1,30,6,180
+Factory 2,Location 2,40,7,280

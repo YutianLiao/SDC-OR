@@ -1,0 +1,3 @@
+worker_type,weekly_wage_yuan,effective_hours_per_week,max_workers
+skilled,100,42,400
+laborer,80,36,800

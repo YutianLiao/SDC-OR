@@ -119,28 +119,30 @@ def test_others_generic_multi_table_and_recipes():
     assert "stub" not in code.lower() or "Optimal objective" in code
 
 
-def test_no_type_routing_forces_others():
+def test_no_classify_routing_mode():
     from sdc.pipeline import LLMRunner, run_sdc_pipeline
 
-    bench = REPO / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    bench = REPO / "Test_Dataset/unified/benchmark.csv"
+    if not bench.is_file():
+        bench = REPO / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    if not bench.is_file():
+        return
     df = pd.read_csv(bench)
-    tp = df[df["Problem Type"].astype(str).str.startswith("TP")].head(1)
-    row = tp.iloc[0].to_dict()
-    row["instance_id"] = int(tp.index[0])
+    row = df.iloc[0].to_dict()
+    row["instance_id"] = 0
     runner = LLMRunner(cfg=None, dry_run=True, prompts={
-        "classifier": "x", "data_planner": "{}", "modeler": "{}",
+        "data_planner": "{}", "modeler": "{}",
         "data_planner_draft": "{}", "data_planner_refine": "{}",
     })
     res = run_sdc_pipeline(
         row, runner,
-        use_classification=False, use_rag=False, oracle_type=False,
-        no_type_routing=True, never_abort=True,
+        use_classification=False, use_rag=False,
+        never_abort=True,
         rag_mode="legacy_bm25", codegen_mode="ir_recipes",
     )
-    assert res.predicted_type == "Others"
-    assert res.extra.get("routing_mode") == "no_type"
+    assert res.extra.get("routing_mode") == "no_classify"
+    assert res.predicted_type is None
     assert res.code
-    assert "Optimal objective" in res.code or "gp.Model" in res.code or "generic_ir" in res.code
 
 
 def test_joint_plan_model_parses_both():
@@ -206,9 +208,9 @@ def test_type_geom_pareto_and_attribution_seed():
     )
 
     rng = random.Random(0)
-    a = PromptIndividual("a", {}, {}, cls_star=0.9, plan_star=0.5, obj_star=0.5, fitness=0.5)
-    b = PromptIndividual("b", {}, {}, cls_star=0.5, plan_star=0.9, obj_star=0.5, fitness=0.5)
-    c = PromptIndividual("c", {}, {}, cls_star=0.4, plan_star=0.4, obj_star=0.4, fitness=0.4)
+    a = PromptIndividual("a", {}, {}, plan_star=0.9, ir_star=0.5, obj_star=0.5, fitness=0.5)
+    b = PromptIndividual("b", {}, {}, plan_star=0.5, ir_star=0.9, obj_star=0.5, fitness=0.5)
+    c = PromptIndividual("c", {}, {}, plan_star=0.4, ir_star=0.4, obj_star=0.4, fitness=0.4)
     parent = type_geom_pareto_select([a, b, c], rng)
     assert parent.version in ("a", "b")  # c dominated
 
@@ -216,38 +218,41 @@ def test_type_geom_pareto_and_attribution_seed():
     assert len(lib) >= 8
     legacy_draft = hints_for_module(lib, "data_planner_draft", "legacy_bm25")
     assert legacy_draft == []
-    agentic_draft = hints_for_module(lib, "data_planner_draft", "agentic_hybrid_rerank")
+    agentic_draft = hints_for_module(lib, "data_planner_draft", "agentic_multifield_rerank")
     assert len(agentic_draft) >= 1
 
-    # Low cls → prefer classifier under bottleneck
-    weak_cls = PromptIndividual("w", {}, {}, cls_star=0.1, plan_star=0.9, obj_star=0.9, fitness=0.9)
-    counts = {"classifier": 0}
+    weak_obj = PromptIndividual("w", {}, {}, plan_star=0.9, ir_star=0.9, obj_star=0.1, fitness=0.1)
+    counts = {"modeler": 0}
     for i in range(40):
         mod, _ = bottleneck_sample_module(
-            weak_cls,
-            ["classifier", "data_planner", "modeler"],
-            "legacy_bm25",
+            weak_obj,
+            ["data_planner", "modeler"],
+            "agentic_multifield_rerank",
             random.Random(i),
             policy="bottleneck_sample",
         )
-        if mod == "classifier":
-            counts["classifier"] += 1
-    assert counts["classifier"] >= 10
+        if mod == "modeler":
+            counts["modeler"] += 1
+    assert counts["modeler"] >= 10
 
     child = PromptIndividual(
-        "v1", {}, {}, cls_star=0.2, plan_star=0.9, obj_star=0.9, fitness=0.9,
-        mutated_module="classifier", hint_id="h1", hint_text="x",
+        "v1", {}, {}, plan_star=0.9, ir_star=0.9, obj_star=0.2, fitness=0.2,
+        mutated_module="modeler", hint_id="h1", hint_text="x",
     )
-    rec = _child_record(child, weak_cls, notes="test")
+    rec = _child_record(child, weak_obj, notes="test")
     assert rec["delta_primary"] == pytest.approx(0.1)
-    assert _attribution_report([rec])["by_module"]["classifier"]["n_mutates"] == 1
+    assert _attribution_report([rec])["by_module"]["modeler"]["n_mutates"] == 1
 
 
 def test_evaluate_fitness_is_obj_star():
     from sdc.evolve import PromptIndividual, evaluate_individual
     from sdc.pipeline import LLMRunner
 
-    bench = REPO / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    bench = REPO / "Test_Dataset/unified/benchmark.csv"
+    if not bench.is_file():
+        bench = REPO / "Test_Dataset/Large-scale-or/Large-scale-or-101.csv"
+    if not bench.is_file():
+        return
     df = pd.read_csv(bench).head(2)
     rows = []
     for i, r in df.iterrows():

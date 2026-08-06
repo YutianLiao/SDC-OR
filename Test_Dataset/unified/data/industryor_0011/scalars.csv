@@ -1,0 +1,6 @@
+name,value
+manufacturing_capacity,120
+assembly_capacity,80
+inspection_capacity,40
+profit_goal,3000
+min_type_a,5

@@ -1,0 +1,10 @@
+variable,objective_coefficient
+x_A_I,4800
+x_B_I,4800
+x_A_II,5600
+x_B_II,5600
+purchase_1,-10000
+purchase_2,-8000
+purchase_3,-6000
+open_2,0
+open_3,0

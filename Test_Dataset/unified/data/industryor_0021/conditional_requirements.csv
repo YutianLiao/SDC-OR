@@ -1,0 +1,3 @@
+id,antecedent,consequent,required_orders
+a_to_b,A,B,2
+b_to_c,B,C,1

@@ -1,0 +1,3 @@
+type,manufacturing_hours,assembly_hours,inspection_hours,selling_price,unit_profit,type_a_indicator
+Type A,20,5,3,650,340,1
+Type B,0,7,6,725,609,0

@@ -1,0 +1,11 @@
+equipment,product,process,processing_time
+A1,I,A,5
+A1,II,A,10
+A2,I,A,7
+A2,II,A,9
+A2,III,A,12
+B1,I,B,6
+B1,II,B,8
+B2,I,B,4
+B2,III,B,11
+B3,I,B,7

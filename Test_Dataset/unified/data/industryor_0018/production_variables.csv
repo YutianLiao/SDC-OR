@@ -1,0 +1,5 @@
+variable,product,shift,obj_coeff,unit_coeff
+curtain_regular,curtain,regular,0,1
+curtain_overtime,curtain,overtime,1,1
+clothing_regular,clothing,regular,0,1
+clothing_overtime,clothing,overtime,1,1

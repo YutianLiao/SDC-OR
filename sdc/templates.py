@@ -11,7 +11,7 @@ from jinja2 import Environment, BaseLoader, select_autoescape
 
 DATA_PLAN_SCHEMA: Dict[str, Any] = {
     "type": "object",
-    "required": ["problem_type", "tables", "bindings"],
+    "required": ["tables", "bindings"],
     "properties": {
         "problem_type": {"type": "string"},
         "tables": {

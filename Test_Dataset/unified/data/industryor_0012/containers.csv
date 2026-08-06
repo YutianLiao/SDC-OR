@@ -1,0 +1,7 @@
+container_type,volume_cm3,market_demand_units,unit_variable_cost_yuan,fixed_setup_cost_yuan
+1,1500,500,5,1200
+2,2500,550,8,1200
+3,4000,700,10,1200
+4,6000,900,12,1200
+5,9000,400,16,1200
+6,12000,300,18,1200

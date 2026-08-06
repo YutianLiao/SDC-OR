@@ -1,0 +1,3 @@
+product,profit_per_kg,hours_per_kg,storage_space_relative_to_A,demand_coefficient
+A,30,6,1.0,-3
+B,10,3,0.25,1
